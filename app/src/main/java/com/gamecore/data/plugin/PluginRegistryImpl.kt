@@ -1,6 +1,7 @@
 package com.gamecore.data.plugin
 
 import android.content.Context
+import com.gamecore.BuildConfig
 import com.gamecore.core.common.IoDispatcher
 import com.gamecore.core.common.TextSanitizer
 import com.gamecore.core.plugin.ActiveDashboardWidget
@@ -54,11 +55,16 @@ import com.gamecore.core.plugin.ui.PluginScreen
 import com.gamecore.core.plugin.ui.PluginScreensCodec
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -82,7 +88,9 @@ import javax.inject.Singleton
  *     describes it.
  *  2. **A bundled plugin goes through the same codecs**, parsed out of `assets/plugins/<dir>/` rather
  *     than a zip. "We shipped it" is not a security property, and a bundled example that skipped
- *     validation would be the one package in the system nobody checks.
+ *     validation would be the one package in the system nobody checks. The one memoised value is the
+ *     digest of those immutable APK assets, and only for the exact version code and APK timestamp that
+ *     produced it — a different build is a miss, and the manifest is still decoded on every launch.
  *  3. **The plugin id is validated before it becomes a file name.** The id *is* the file name, so an
  *     id that escapes the directory is a path traversal with the user's own storage on the other side
  *     of it. [TextSanitizer.validatePackageName] decides, and a failure is a refusal, never a cleanup.
@@ -170,6 +178,16 @@ class PluginRegistryImpl @Inject constructor(
     override val isLoaded: StateFlow<Boolean> = loadedState.asStateFlow()
 
     /**
+     * Decided by [publishSelectedTheme] when the answer is final, and by [reload] as a backstop.
+     *
+     * Separate from [loadedState] because the startup cover only needs to know what the first frame
+     * will look like: once the selected theme has been read — or it is known that no plugin theme
+     * applies — waiting for the other 267 plugins buys nothing visible.
+     */
+    private val appearanceReadyState = MutableStateFlow(false)
+    override val appearanceReady: StateFlow<Boolean> = appearanceReadyState.asStateFlow()
+
+    /**
      * Pure policy, no state, no Android — so it is constructed here rather than injected.
      *
      * The theme path asks this the same question every broker call asks, instead of reading the grant
@@ -245,23 +263,186 @@ class PluginRegistryImpl @Inject constructor(
                 // Pay the Keystore cost here, on the IO dispatcher, so the first grant a UI thread
                 // reads back is a memory read rather than a keyset decrypt.
                 store.preload()
+                // The theme first, from the one plugin that supplies it, so the first frames after the
+                // cover lifts are already themed; then the whole catalogue, which is what the plugin
+                // list and the overlay/widget resolvers need. See [publishSelectedTheme].
+                publishSelectedTheme()
                 reload()
             }
         }
     }
 
     /**
+     * Publishes the theme in force before the catalogue is scanned, or does nothing.
+     *
+     * The scan is what made a themed launch slow: it reads every manifest in the APK (and, on a cold
+     * digest cache, every section file as well), and only then did [publish] set the theme. The theme
+     * needs exactly one plugin's `theme.json`, so this resolves that one plugin first — two or three
+     * asset reads — and publishes it. The full scan follows immediately and publishes the complete,
+     * authoritative state; a theme that survives this first pass is the same value the scan will
+     * produce, so it is not re-emitted.
+     *
+     * **This never publishes a theme the full pass would refuse.** It walks [resolveThemeFor]'s own
+     * filter chain — the plugin must be installed, runnable, enabled, not suspended or quarantined,
+     * hold `change_ui` in its grant, declare a theme, and the theme must parse (including the glass
+     * control check). The only thing it skips is *finding* the plugin cheaply, and a wrong or stale
+     * locator cannot substitute a plugin: the manifest is decoded and validated, and its id must match.
+     *
+     * **It touches one flow.** Only [activeThemeState] is set. [installed], [iconOffers], the overlay
+     * and widget lists and the automation list stay empty until [reload] publishes them, and
+     * [isLoaded] stays false, so nothing can mistake a one-plugin view for the whole catalogue. The
+     * one consumer that reads [activeTheme] together with the catalogue — `GlassMaterialStore`, which
+     * resolves a glass control through [sectionsOf] — keys on [isLoaded] and re-resolves when the
+     * catalogue arrives.
+     *
+     * On a later [refresh] in the same process [records] is already populated, the scan is warm, and
+     * this returns without doing anything: [reload] is the cheaper and authoritative path there.
+     */
+    private fun publishSelectedTheme() {
+        if (records.isNotEmpty()) return
+        val killSwitch = store.isSystemKillSwitchOn()
+        // Published with the theme it guards: the two values come from the same store read, and a UI
+        // that sees plugin colours should also see the switch that permits them.
+        killSwitchState.value = killSwitch
+        if (killSwitch) {
+            // No plugin may style the app with the switch on, so the house theme is final. Waiting for
+            // the scan would only delay a frame that cannot change.
+            appearanceReadyState.value = true
+            return
+        }
+
+        // The same selection order [resolveActiveTheme] uses: an explicit "GameCore's own theme"
+        // from the scheduler wins over everything; a scheduled plugin is tried first and a manual
+        // selection is the fallback if it does not resolve.
+        val scheduled = scheduledThemeState.value
+        if (scheduled == ScheduledTheme.Default) {
+            // Nothing a plugin could add to the first frame; the house theme is the final answer.
+            appearanceReadyState.value = true
+            return
+        }
+        val targets = ArrayList<String>(2)
+        (scheduled as? ScheduledTheme.Plugin)?.pluginId?.let { targets += it }
+        store.selectedThemePluginId()?.let { if (it !in targets) targets += it }
+        if (targets.isEmpty()) {
+            // No selection: the house theme is the final answer.
+            appearanceReadyState.value = true
+            return
+        }
+
+        var unlocated = 0
+        for (pluginId in targets) {
+            val record = locateRecord(pluginId)
+            if (record == null) {
+                unlocated++
+                continue
+            }
+            val plugin = record.toInstalledPlugin()
+            val active = resolveThemeFor(record, plugin, killSwitch) ?: continue
+            activeThemeState.value = active
+            // A glass theme whose intensity control names a setting cannot be drawn final yet: the
+            // control is resolved from `settings.json` by GlassMaterialStore, and that lookup goes
+            // through the registry lock this scan is holding. Publishing the theme makes it appear;
+            // leaving the flag to reload() keeps the cover up until the control is resolvable, so the
+            // first uncovered frame is the finished one rather than a backdrop that pops in.
+            if (active.theme.glass?.intensitySetting == null) {
+                appearanceReadyState.value = true
+            }
+            return
+        }
+        // Every selected plugin was found and refused (disabled, ungranted, no theme, a theme that no
+        // longer parses): the house theme is the final answer, exactly as the full pass will publish.
+        // Only an id that could not be located leaves the question open — it may not be installed, or
+        // the locator may be missing for this APK — so that case waits for [reload] rather than claim
+        // an appearance that may be wrong.
+        if (unlocated == 0) appearanceReadyState.value = true
+    }
+
+    /**
+     * Finds one plugin's record without scanning the catalogue, or null.
+     *
+     * A sideloaded package is found by name, because its file name *is* its id. A bundled plugin is
+     * found through [BundledPluginLocationCache] — the map the last full scan wrote, keyed to this
+     * APK — because the id cannot be turned into the asset directory by any rule. Either way the
+     * bytes are read through the normal reader, so the manifest is decoded, the id validated and the
+     * declared sections checked exactly as in a scan; the id is then compared with the one asked for.
+     *
+     * When both a package and an asset hold the id, [preferred] decides, in the same order [reload]
+     * uses (bundled read first, package second), so the fast pass cannot pick the copy the full pass
+     * would not.
+     */
+    private fun locateRecord(pluginId: String): PluginRecord? {
+        val packageFile = pluginDirectory()?.let { File(it, packageFileName(pluginId)) }
+        val fromPackage = packageFile?.takeIf { it.isFile }?.let { runCatching { readPackage(it) }.getOrNull() }
+
+        val stamp = bundledCacheStamp()
+        val locations = stamp?.let { readBundledLocations(it) }.orEmpty()
+        val directory = locations[pluginId]
+        val fromAsset = if (directory != null) {
+            val cachedDigest = stamp?.let { readBundledDigestCache(it) }?.get(directory)
+            runCatching { readBundledPlugin(directory, cachedDigest) }.getOrNull()
+                ?.record
+                ?.takeIf { it.manifest.id == pluginId }
+        } else if (locations.isEmpty()) {
+            // No locator for this APK yet (the first launch after install or update): fall back to
+            // reading manifests, which the full scan then learns the map from. A valid map that does
+            // not contain the id means the plugin simply is not bundled, so there is nothing to scan.
+            scanBundledManifests(pluginId)
+        } else {
+            null
+        }
+
+        return when {
+            fromPackage == null -> fromAsset
+            fromAsset == null -> fromPackage
+            // reload() sees the asset record first and the package second, so ask the same question.
+            preferred(fromAsset, fromPackage) === fromPackage -> fromPackage
+            else -> fromAsset
+        }
+    }
+
+    /**
+     * Finds one bundled plugin without a locator, by reading manifests until one matches its id.
+     *
+     * The first launch after an install or an update has no locator for the new APK, and this is the
+     * bridge to it: at most one manifest read per bundled plugin — small files, no section reads —
+     * against the full scan's every section of every plugin. The scan that follows writes the locator,
+     * so this cost is paid once per APK, not per launch. Null when no directory matches, which the
+     * caller treats exactly like an absent plugin.
+     */
+    private fun scanBundledManifests(pluginId: String): PluginRecord? {
+        val directories = runCatching { context.assets.list(ASSET_ROOT) }.getOrNull() ?: return null
+        val stamp = bundledCacheStamp()
+        val cached = stamp?.let { readBundledDigestCache(it) }.orEmpty()
+        for (directory in directories) {
+            val base = "$ASSET_ROOT/$directory"
+            val bytes = readAsset("$base/${PluginPackageLoader.MANIFEST_ENTRY}") ?: continue
+            val manifest = when (val decoded = PluginManifestCodec.decode(bytes.toString(Charsets.UTF_8))) {
+                is PluginManifestCodec.Result.Parsed -> decoded.manifest
+                is PluginManifestCodec.Result.Rejected -> continue
+            }
+            if (TextSanitizer.validatePackageName(manifest.id) == null) continue
+            if (manifest.id != pluginId) continue
+            // Found it: run the full admitted read for this one plugin, as the scan would.
+            return runCatching { readBundledPlugin(directory, cached[directory]) }.getOrNull()?.record
+        }
+        return null
+    }
+
+    /**
      * Rescans both sources and republishes.
      *
-     * Bundled is scanned first and wins a duplicate id, so a sideloaded package cannot shadow a
-     * bundled plugin by naming itself after one — [install] refuses that id outright, and this is the
-     * second line for a file that arrived some other way.
+     * A duplicate id is resolved by version first: the newer manifest is the installed plugin, so an
+     * APK update that ships a newer bundled build is not held back by an older package on disk. On a
+     * tie the sideloaded package wins, because it is the copy the user explicitly installed from the
+     * curated index; the bundled asset is the fallback that reappears when that package is removed.
+     * Neither copy can arrive without passing the loader and, for a market install, the index hash.
      */
-    private fun reload() {
+    private suspend fun reload() {
         val scanned = LinkedHashMap<String, PluginRecord>()
         for (record in readBundled() + readSideloaded()) {
             val id = record.manifest.id
-            if (!scanned.containsKey(id)) scanned[id] = record
+            val current = scanned[id]
+            if (current == null || preferred(current, record) === record) scanned[id] = record
         }
         records = scanned
         if (!groupsLoaded) {
@@ -269,7 +450,28 @@ class PluginRegistryImpl @Inject constructor(
             groupsLoaded = true
         }
         publish()
+        // Both flags after the publish, never before: isLoaded truthfully means "the flows are
+        // published", and appearanceReady is the backstop for a launch where the fast pass could not
+        // decide (a selection it could not locate). Setting it here means the cover is never held
+        // past the full scan by a fast pass that failed to answer.
         loadedState.value = true
+        appearanceReadyState.value = true
+    }
+
+    /**
+     * Which of two records for the same id is the installed copy.
+     *
+     * Version is the user-visible fact, so it decides first. A tie is not resolved by scan order:
+     * the package file is an explicit install and outranks the asset the APK happens to carry.
+     */
+    private fun preferred(current: PluginRecord, candidate: PluginRecord): PluginRecord {
+        val byVersion = candidate.manifest.version.compareTo(current.manifest.version)
+        return when {
+            byVersion > 0 -> candidate
+            byVersion < 0 -> current
+            candidate.source is PluginSource.Package && current.source !is PluginSource.Package -> candidate
+            else -> current
+        }
     }
 
     /** Recomputes every flow from [records] plus the store. No package is opened except for a theme. */
@@ -325,10 +527,103 @@ class PluginRegistryImpl @Inject constructor(
 
     // ------------------------------------------------------------------------------------ bundled
 
-    private fun readBundled(): List<PluginRecord> {
+    /**
+     * Reads every bundled plugin, a few directories at a time.
+     *
+     * The work is per-directory and independent — open a manifest, maybe read its sections, hash them,
+     * parse — and AssetManager holds its native lock only for the lookup, so several readers overlap
+     * the inflation, the hashing and the JSON parsing instead of queueing them behind one another. On
+     * the cold path that is more than a thousand serial calls; on the warm one it is 268 manifest
+     * reads. Four at a time keeps the phone's storage and the allocator comfortable.
+     *
+     * Order is fixed, not inherited from completion: the directories are sorted before the fan-out and
+     * read back in that order, so the record list, the [`preferred`] fold in [reload] and the two cache
+     * files are the same on every launch. Nothing is shared between the workers — each returns its own
+     * read and the maps are built on this thread from those results. Cancellation is left alone: the
+     * `runCatching` wraps only the non-suspending reader, never [`withPermit`](Semaphore.withPermit).
+     */
+    private suspend fun readBundled(): List<PluginRecord> = coroutineScope {
         val directories = runCatching { context.assets.list(ASSET_ROOT) }.getOrNull() ?: emptyArray()
-        return directories.mapNotNull { runCatching { readBundledPlugin(it) }.getOrNull() }
+        val stamp = bundledCacheStamp()
+        val cached = stamp?.let(::readBundledDigestCache).orEmpty()
+        val apkMillis = apkModifiedMillis()
+        val ordered = directories.sortedArray()
+        val permits = Semaphore(SCAN_PARALLELISM)
+
+        val reads = ordered.map { directory ->
+            async(io) {
+                permits.withPermit {
+                    runCatching { readBundledPlugin(directory, cached[directory], apkMillis) }.getOrNull()
+                }
+            }
+        }
+        val results = reads.awaitAll()
+
+        val computed = LinkedHashMap<String, String>()
+        val records = ArrayList<PluginRecord>(results.size)
+        results.forEachIndexed { index, read ->
+            if (read == null) return@forEachIndexed
+            records += read.record
+            if (read.digestComputed) computed[ordered[index]] = read.record.sha256
+        }
+
+        if (stamp != null && computed.isNotEmpty()) {
+            // Drop entries for directories the APK no longer carries; keep the hit ones untouched.
+            writeBundledDigestCache(stamp, cached.filterKeys { it in directories } + computed)
+        }
+        if (stamp != null && directories.isNotEmpty()) {
+            // Only when the enumeration worked and found something: a transient empty listing must
+            // never overwrite a good locator with an empty map, which would cost every later launch
+            // the manifest scan this file exists to avoid.
+            writeBundledLocations(stamp, records.associate { it.manifest.id to it.source })
+        }
+        records
     }
+
+    /**
+     * Remembers which asset directory holds each bundled plugin, keyed by the same APK stamp as the
+     * digest cache and stored beside it.
+     *
+     * The id cannot be mapped to its directory by a rule: most of the bundled art packs keep an id
+     * (`…gamecore.aic.art100026`) that is nothing like the directory they ship in
+     * (`aic-100026-studies-of-pierre-renoir-his-mother`). So the one thing a fast startup needs — the
+     * location of the plugin whose theme is in force — is remembered from the last full scan rather
+     * than guessed. It is a locator, not a trust: the manifest read through it is still decoded and
+     * validated, and its id is checked against the one asked for, so a stale entry can only fail to
+     * find a plugin, never substitute one.
+     */
+    private fun writeBundledLocations(stamp: BundledPluginDigestCache.Stamp, sources: Map<String, PluginSource>) {
+        val locations = sources.mapNotNull { (id, source) ->
+            val directory = (source as? PluginSource.Asset)?.base?.substringAfterLast('/') ?: return@mapNotNull null
+            id to directory
+        }.toMap()
+        writeLocationCache(stamp, locations)
+    }
+
+    /** The locator cache keeps its own stamp type; this is the one place the two meet. */
+    private fun BundledPluginDigestCache.Stamp.forLocationCache(): BundledPluginLocationCache.Stamp =
+        BundledPluginLocationCache.Stamp(versionCode, apkMillis)
+
+    private fun readBundledLocations(stamp: BundledPluginDigestCache.Stamp): Map<String, String> =
+        runCatching {
+            val file = locationCacheFile()
+            if (!file.isFile || file.length() > MAX_LOCATION_CACHE_BYTES) return@runCatching emptyMap()
+            BundledPluginLocationCache.parse(file.readText(), stamp.forLocationCache())
+        }.getOrDefault(emptyMap())
+
+    private fun writeLocationCache(stamp: BundledPluginDigestCache.Stamp, locations: Map<String, String>) {
+        runCatching {
+            val file = locationCacheFile()
+            val temp = File(file.parentFile, "${file.name}.tmp")
+            temp.writeText(BundledPluginLocationCache.format(stamp.forLocationCache(), locations))
+            if (!temp.renameTo(file)) {
+                file.writeText(temp.readText())
+                temp.delete()
+            }
+        }
+    }
+
+    private fun locationCacheFile(): File = File(context.filesDir, BundledPluginLocationCache.FILE_NAME)
 
     /**
      * Reads one `assets/plugins/<directory>/` as a plugin, or null.
@@ -337,8 +632,13 @@ class PluginRegistryImpl @Inject constructor(
      * disagreement [PluginPackageLoader] rejects a zip for. A broken bundled plugin simply does not
      * appear, because there is nothing the user could do about one, and `BundledPluginsTest` is the
      * gate that stops a broken one shipping in the first place.
+     *
+     * [cachedDigest] is used only when it was stored for this exact APK stamp. In that case the section
+     * bytes are the ones already hashed, so the digest is reused and the manifest is still decoded and
+     * validated below. A hit skips only the thousands of section reads that made startup slow; any
+     * doubt about the APK has already invalidated the cache before this function is called.
      */
-    private fun readBundledPlugin(directory: String): PluginRecord? {
+    private fun readBundledPlugin(directory: String, cachedDigest: String?, apkMillis: Long = apkModifiedMillis()): BundledRead? {
         val base = "$ASSET_ROOT/$directory"
         val manifestBytes = readAsset("$base/${PluginPackageLoader.MANIFEST_ENTRY}") ?: return null
         val manifest = when (val decoded = PluginManifestCodec.decode(manifestBytes.toString(Charsets.UTF_8))) {
@@ -347,19 +647,83 @@ class PluginRegistryImpl @Inject constructor(
         }
         if (TextSanitizer.validatePackageName(manifest.id) == null) return null
 
-        val entries = mutableListOf(PluginPackageLoader.MANIFEST_ENTRY to manifestBytes)
-        for (section in manifest.declares) {
-            val sectionEntries = bundledSectionEntries(base, section)
-            if (sectionEntries.isEmpty()) return null
-            entries += sectionEntries
+        val digest: String
+        if (cachedDigest != null) {
+            digest = cachedDigest
+        } else {
+            val entries = mutableListOf(PluginPackageLoader.MANIFEST_ENTRY to manifestBytes)
+            for (section in manifest.declares) {
+                val sectionEntries = bundledSectionEntries(base, section)
+                if (sectionEntries.isEmpty()) return null
+                entries += sectionEntries
+            }
+            digest = digestOf(entries)
         }
-        return PluginRecord(
-            manifest = manifest,
-            sha256 = digestOf(entries),
-            source = PluginSource.Asset(base),
-            // A bundled plugin has no file of its own; the APK it arrived in is the only date there is.
-            installedAtMillis = apkModifiedMillis(),
+        return BundledRead(
+            record = PluginRecord(
+                manifest = manifest,
+                sha256 = digest,
+                source = PluginSource.Asset(base),
+                // A bundled plugin has no file of its own; the APK it arrived in is the only date there is.
+                installedAtMillis = apkMillis,
+            ),
+            digestComputed = cachedDigest == null,
         )
+    }
+
+    /** One bundled read, plus whether its digest had to be computed rather than read from the cache. */
+    private data class BundledRead(
+        val record: PluginRecord,
+        val digestComputed: Boolean,
+    )
+
+    /**
+     * The cache key, or null when the platform cannot give a stable APK date.
+     *
+     * A zero date is not evidence of anything, and treating it as a key would let two different APKs
+     * share a cache. The version code is included beside it because an in-place reinstall can preserve
+     * a file timestamp, while a published update always changes the version code.
+     */
+    private fun bundledCacheStamp(): BundledPluginDigestCache.Stamp? {
+        val apkMillis = apkModifiedMillis()
+        if (apkMillis <= 0L) return null
+        return BundledPluginDigestCache.Stamp(BuildConfig.VERSION_CODE, apkMillis)
+    }
+
+    /**
+     * Where the digest cache lives: `filesDir`, not `cacheDir`.
+     *
+     * The cache exists so a launch does not re-read and re-hash 4 MB of assets, and `cacheDir` defeats
+     * that intent: the platform is free to delete it whenever storage runs low, and this app runs on
+     * phones that often sit near full. An eviction is silent here — the write path is best-effort, so
+     * the next launch simply finds no file and pays the whole cold scan again. `filesDir` is not
+     * evicted, and the class [BundledPluginDigestCache] is still only a cache: the stamp below (version
+     * code plus APK date) makes every file from another build a miss, and a manifest is still decoded
+     * and validated on every launch regardless of what a digest line says.
+     */
+    private fun digestCacheFile(): File = File(context.filesDir, BundledPluginDigestCache.FILE_NAME)
+
+    private fun readBundledDigestCache(stamp: BundledPluginDigestCache.Stamp): Map<String, String> =
+        runCatching {
+            val file = digestCacheFile()
+            if (!file.isFile || file.length() > MAX_DIGEST_CACHE_BYTES) return@runCatching emptyMap()
+            BundledPluginDigestCache.parse(file.readText(), stamp)
+        }.getOrDefault(emptyMap())
+
+    /** Best-effort and atomic: a failed write leaves the previous cache in place and changes nothing. */
+    private fun writeBundledDigestCache(
+        stamp: BundledPluginDigestCache.Stamp,
+        digests: Map<String, String>,
+    ) {
+        runCatching {
+            val file = digestCacheFile()
+            val temp = File(file.parentFile, "${file.name}.tmp")
+            temp.writeText(BundledPluginDigestCache.format(stamp, digests))
+            if (!temp.renameTo(file)) {
+                file.writeText(temp.readText())
+                temp.delete()
+            }
+        }
     }
 
     /**
@@ -376,9 +740,20 @@ class PluginRegistryImpl @Inject constructor(
      *
      * Sorting is part of the contract: [digestOf] hashes these paths' bytes in order, and a digest
      * that changed with the asset manager's listing order would make one build look like two.
+     *
+     * The `entryPrefix` itself decides whether a listing is even possible. A prefix without a trailing
+     * slash (`theme.json`, `icon.json`, `settings.json`, `pill.json`) names one file and can never be a
+     * directory, so it is read directly — 530 of the 785 listings a flat bundled inventory used to
+     * make were these probes, and each was a binder call that could only come back empty. Only a
+     * trailing-slash prefix (`screens/`, `widgets/`, …) has two layouts, and there the directory still
+     * wins over the flat `<name>.json`, exactly as before.
      */
     private fun bundledSectionEntries(base: String, section: PluginSection): List<Pair<String, ByteArray>> {
-        val directory = section.entryPrefix.trimEnd('/')
+        val prefix = section.entryPrefix
+        if (!prefix.endsWith("/")) {
+            return listOfNotNull(readAsset("$base/$prefix")?.let { prefix to it })
+        }
+        val directory = prefix.trimEnd('/')
         val names = runCatching { context.assets.list("$base/$directory") }.getOrNull()
             ?.filter { it.endsWith(".json") }
             ?.sorted()
@@ -515,7 +890,7 @@ class PluginRegistryImpl @Inject constructor(
     override suspend fun install(bytes: ByteArray, origin: PluginOrigin): InstallOutcome =
         withContext(io) { lock.withLock { installLocked(bytes, origin) } }
 
-    private fun installLocked(bytes: ByteArray, origin: PluginOrigin): InstallOutcome {
+    private suspend fun installLocked(bytes: ByteArray, origin: PluginOrigin): InstallOutcome {
         if (origin == PluginOrigin.BUNDLED) {
             // A bundled plugin's bytes are covered by the app's own signature because they are inside
             // the APK. Writing a file and labelling it bundled would claim a property it cannot have,
@@ -540,10 +915,18 @@ class PluginRegistryImpl @Inject constructor(
                 "the plugin id cannot be used as a file name",
             )
 
-        if (records[id]?.origin == PluginOrigin.BUNDLED) {
+        // A bundled plugin may be replaced by a package the user installs from the curated index.
+        // The bundled asset stays in the APK and wins again if that package is removed, but while the
+        // package exists it is the installed copy — the same rule [reload] applies. Refuse a package
+        // older than the bundled copy instead of writing bytes that the next scan would ignore.
+        val bundled = records[id]
+        if (bundled != null &&
+            bundled.origin == PluginOrigin.BUNDLED &&
+            bundled.manifest.version > manifest.version
+        ) {
             return InstallOutcome.Rejected(
                 PluginPackageLoader.Reason.DUPLICATE_ENTRY,
-                "a bundled plugin already uses this id",
+                "the bundled copy (${bundled.manifest.versionName}) is newer than this package",
             )
         }
 
@@ -867,6 +1250,47 @@ class PluginRegistryImpl @Inject constructor(
         }
     }
 
+    override suspend fun setGroupGame(
+        groupId: String,
+        gamePackage: String?,
+        gameLabel: String?,
+    ): Boolean = withContext(io) {
+        lock.withLock {
+            val current = groupsState.value
+            val index = current.indexOfFirst { it.id == groupId && !it.automatic }
+            if (index < 0) return@withLock false
+
+            val group = current[index]
+            if (gamePackage == null) {
+                if (group.gamePackage == null) return@withLock true
+                groupsState.value = current.toMutableList().also {
+                    it[index] = group.copy(gamePackage = null, gameLabel = null)
+                }
+                persistGroups()
+                return@withLock true
+            }
+
+            val clean = TextSanitizer.validatePackageName(gamePackage) ?: return@withLock false
+            val label = TextSanitizer.sanitizeName(gameLabel, GAME_LABEL_LENGTH).trim()
+                .ifEmpty { clean }
+
+            // One set per game. Moving the binding is one write so a reader can never see two groups
+            // claiming the same package, which would make "which set applies?" depend on list order.
+            val updated = current.mapIndexed { i, value ->
+                when {
+                    i == index -> value.copy(gamePackage = clean, gameLabel = label)
+                    !value.automatic && value.gamePackage == clean ->
+                        value.copy(gamePackage = null, gameLabel = null)
+                    else -> value
+                }
+            }
+            if (updated == current) return@withLock true
+            groupsState.value = updated
+            persistGroups()
+            true
+        }
+    }
+
     /**
      * Writes the custom groups back in one edit.
      *
@@ -1097,6 +1521,22 @@ class PluginRegistryImpl @Inject constructor(
     ): ActiveTheme? {
         val record = records[pluginId] ?: return null
         val plugin = plugins.firstOrNull { it.id == pluginId } ?: return null
+        return resolveThemeFor(record, plugin, killSwitch)
+    }
+
+    /**
+     * The one theme filter chain, for a record in hand.
+     *
+     * Split out so the fast startup pass and the full resolve ask exactly the same question: installed,
+     * active, `change_ui` granted, a theme declared, and a theme that parses. There is one copy of this
+     * rule on purpose — a second, slightly different one on the fast path is how a disabled or
+     * ungranted plugin would end up styling the app on launch.
+     */
+    private fun resolveThemeFor(
+        record: PluginRecord,
+        plugin: InstalledPlugin,
+        killSwitch: Boolean,
+    ): ActiveTheme? {
         if (!plugin.isActive) return null
         if (!gate.isAllowed(plugin.runtimeState(killSwitch), PluginPermission.CHANGE_UI)) return null
         if (PluginSection.THEME !in record.manifest.declares) return null
@@ -1609,6 +2049,21 @@ class PluginRegistryImpl @Inject constructor(
 
         const val READ_CHUNK_BYTES = 64 * 1024
 
+        /**
+         * How many bundled plugin directories are read at once.
+         *
+         * The scan is I/O-bound: each worker spends its time inside AssetManager and the inflater, not
+         * on the CPU, so a few overlap well without turning a phone's storage into a queue of 268
+         * simultaneous reads.
+         */
+        const val SCAN_PARALLELISM = 4
+
+        /** Far above the ~30 KB a full bundled digest list needs; a larger file is damaged, not useful. */
+        const val MAX_DIGEST_CACHE_BYTES = 1_048_576L
+
+        /** Likewise for the id-to-directory map: 268 short lines, so this is generous. */
+        const val MAX_LOCATION_CACHE_BYTES = 1_048_576L
+
         // The manifest codec's own caps, re-applied where the strings enter InstalledPlugin.
         const val MAX_NAME_LENGTH = 64
         const val MAX_DEVELOPER_LENGTH = 64
@@ -1617,6 +2072,9 @@ class PluginRegistryImpl @Inject constructor(
 
         /** A suspension detail is one line under a list row, not a paragraph. */
         const val MAX_DETAIL_LENGTH = 120
+
+        /** A game label under a set name, not the profile's full description. */
+        const val GAME_LABEL_LENGTH = 60
 
         /** Across the whole `rules/` section, not per file. */
         const val MAX_RULES_PER_PLUGIN = 32

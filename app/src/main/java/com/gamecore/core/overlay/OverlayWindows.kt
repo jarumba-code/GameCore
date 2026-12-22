@@ -85,6 +85,32 @@ enum class OverlaySlot {
     WHEEL,
 
     /**
+     * The High Sensitivity Wheel itself: a real touchable joystick, not the feel-only [WHEEL] guide.
+     *
+     * A bounded window (the profile's diameter) rather than full screen, because it is a control under a
+     * thumb, not a layer looked through. It is **touchable while in positioning/calibration**, and it is
+     * touchable in gaming mode only while the injector is ready — the service enforces both by choosing
+     * the window flags when it reconciles. Its own slot so the guide ring and the real wheel can coexist
+     * if a user wants both.
+     */
+    WHEEL_STICK,
+
+    /**
+     * The floating handle that arms and disarms the wheel. The same shape of window as [BUTTON] and
+     * [DOCK] — dragged, tapped and long-pressed — and its own slot for the same reason: all three can be
+     * on screen at once and none may tear down another through a shared [hide].
+     */
+    WHEEL_BUTTON,
+
+    /**
+     * The wheel's quick-controls sheet: tap-target mode, precision, turbo, lock, sensitivity and a route
+     * to the full screen. Anchored to [WHEEL_BUTTON], closes on an outside tap, and never carries the
+     * gesture stream — the wheel's touch path lives in [WHEEL_STICK] and must not be interrupted by a
+     * panel opening.
+     */
+    WHEEL_QUICK_PANEL,
+
+    /**
      * The §Dock handle: a small draggable button the user parks against an edge, the same shape of window as
      * [BUTTON]. Takes touches — it is dragged and tapped, not looked through — and it is the collapsed state
      * of the dock, expanding into [DOCK_PANEL] on a tap. Its own slot so it can sit beside the game button
@@ -104,19 +130,31 @@ enum class OverlaySlot {
      * The §3.7.1 in-game placement surface for a volume trigger point: a full-screen layer the player aims
      * *through* to put the trigger's mark on something in the game.
      *
-     * The one slot in this enum that is both full screen **and** touchable, which every other window here
-     * deliberately is not — a full-screen touchable window is a total dead zone in the game underneath, and
-     * that is precisely what this one is for. Every touch it swallows is a touch meant for it: the player is
-     * choosing a point, and a tap that fell through to the game would fire whatever it landed on instead of
-     * placing the mark. It is therefore up only while the user is placing, torn down by its own Done or
-     * Cancel, and never driven by a stored preference — there is no state in which GameCore leaves this
-     * window on screen.
+     * One of two slots that are both full screen **and** touchable ([SCREEN_READ_CALIBRATION] is the
+     * other), which every other window here deliberately is not — a full-screen touchable window is a total
+     * dead zone in the game underneath, and that is precisely what this one is for. Every touch it swallows
+     * is a touch meant for it: the player is choosing a point, and a tap that fell through to the game would
+     * fire whatever it landed on instead of placing the mark. It is therefore up only while the user is
+     * placing, torn down by its own Done or Cancel, and never driven by a stored preference — there is no
+     * state in which GameCore leaves this window on screen.
      *
      * Its own slot rather than a mode of [DOCK_PANEL] because the two are opposite shapes of window and are
      * up at different times: the dock panel closes on its way here, so sharing a slot would have the panel's
      * teardown and this window's add race over one view.
      */
     TRIGGER_PLACEMENT,
+
+    /**
+     * The in-game screen-read calibration surface: two rectangles the player drags over a game's own FPS
+     * and ping counters, a keypad for the values they read, and the learned/refused result.
+     *
+     * Full screen and touchable for [TRIGGER_PLACEMENT]'s reason — every touch is meant for the boxes on
+     * it, and a touch that fell through would hit whatever the game has under the counter. It is the only
+     * slot marked `secure`, and the reason is the calibration itself: the two rectangles are
+     * positioned over live game pixels, and a screenshot of this surface would carry a crop of the game's
+     * HUD in the places the boxes sit. `FLAG_SECURE` keeps it out of screenshots and recordings.
+     */
+    SCREEN_READ_CALIBRATION,
 
     /**
      * The §3.7.1 persistent mark showing where a volume trigger presses. Full screen, never takes touches.
@@ -158,7 +196,43 @@ enum class OverlaySlot {
      */
     PLUGIN_MODULE_1,
     PLUGIN_MODULE_2,
-    PLUGIN_MODULE_3;
+    PLUGIN_MODULE_3,
+
+    /**
+     * The ten floating Actions triggers, one window each.
+     *
+     * Each is a small, touchable button the user places over a game and binds to a saved sequence. They
+     * are separate slots rather than one window drawing ten buttons because each has its own stored
+     * position, size and visibility, and a single window would have to be as large as the screen to
+     * contain the one a user parked in the opposite corner — a full-screen dead zone for nine buttons
+     * that are not there. Ten fixed slots also keep [OverlayWindows.live] honest: one view per slot, so
+     * hiding slot 3 can never take down slot 7.
+     *
+     * Only bound and visible triggers are shown. An unbound trigger is not drawn over a game, because a
+     * button that does nothing is a dead zone with no purpose; it is still editable in the Actions
+     * screen, where there is no game underneath to block.
+     */
+    ACTION_TRIGGER_1,
+    ACTION_TRIGGER_2,
+    ACTION_TRIGGER_3,
+    ACTION_TRIGGER_4,
+    ACTION_TRIGGER_5,
+    ACTION_TRIGGER_6,
+    ACTION_TRIGGER_7,
+    ACTION_TRIGGER_8,
+    ACTION_TRIGGER_9,
+    ACTION_TRIGGER_10,
+
+    /**
+     * The compact Actions recording/playback indicator.
+     *
+     * Touchable, unlike the performance pill, because it carries the one control that must always be
+     * reachable while a sequence is injecting: Stop. It is a small strip rather than a full-screen
+     * window, so the dead zone it creates exists exactly while an Actions session is running and covers
+     * only the buttons it draws. Its own slot so showing it never disturbs a trigger, the wheel or the
+     * floating button beside it.
+     */
+    ACTIONS_STATUS;
 
     companion object {
         /**
@@ -170,6 +244,30 @@ enum class OverlaySlot {
          * the number — it cannot see this enum, by design — and a test asserts the two agree.
          */
         val PLUGIN_MODULES: List<OverlaySlot> = listOf(PLUGIN_MODULE_1, PLUGIN_MODULE_2, PLUGIN_MODULE_3)
+
+        /**
+         * The Actions trigger slots in slot order.
+         *
+         * The list's size is the cap [com.gamecore.actions.model.ActionTrigger.MAX_SLOTS] names, and the
+         * two are asserted equal in a test: the model cannot import this enum (it is pure Kotlin and the
+         * planner is unit-tested on the JVM), so the number is stated twice and checked rather than
+         * derived from a magic ten in three places.
+         */
+        val ACTION_TRIGGERS: List<OverlaySlot> = listOf(
+            ACTION_TRIGGER_1,
+            ACTION_TRIGGER_2,
+            ACTION_TRIGGER_3,
+            ACTION_TRIGGER_4,
+            ACTION_TRIGGER_5,
+            ACTION_TRIGGER_6,
+            ACTION_TRIGGER_7,
+            ACTION_TRIGGER_8,
+            ACTION_TRIGGER_9,
+            ACTION_TRIGGER_10,
+        )
+
+        /** The slot for a zero-based trigger index, or null outside 0 until [ACTION_TRIGGERS] size. */
+        fun actionTrigger(index: Int): OverlaySlot? = ACTION_TRIGGERS.getOrNull(index)
     }
 }
 
@@ -190,6 +288,15 @@ data class OverlayWindowSpec(
     val touchable: Boolean = false,
     /** True for the crosshair and the HUD, which are positioned by their own content. */
     val fullScreen: Boolean = false,
+    /**
+     * Adds `FLAG_SECURE`, keeping the window out of screenshots and screen recordings.
+     *
+     * Only the calibration surface sets it. The reason is that the surface itself is positioned over a
+     * game's HUD: without the flag, a screenshot taken while calibrating would capture the very pixels the
+     * rectangles are aimed at, in a file the user might share. The live reader's crop is never drawn in any
+     * other window, so no other overlay needs it.
+     */
+    val secure: Boolean = false,
     /** Delivers outside taps to the view so the panel can close itself. Implies [touchable]. */
     val dismissOnOutsideTouch: Boolean = false,
     /**
@@ -401,6 +508,52 @@ class OverlayWindows(
         }
     }
 
+    /**
+     * Turns an already-visible window's touchability on or off without re-adding it.
+     *
+     * This is the High Sensitivity Wheel's pass-through switch. While a wheel gesture is in flight, the
+     * overlay must stop being the topmost touchable window at those coordinates, or the injected events
+     * would be delivered back to GameCore instead of the game. The *physical* gesture is not lost when the
+     * flag changes: `InputDispatcher` keeps delivering a stream to the window it started on as long as that
+     * window still exists, even after the window becomes `FLAG_NOT_TOUCHABLE`. On the UP/CANCEL path the
+     * service turns touchability back on, so the next gesture lands on the wheel again.
+     *
+     * `updateViewLayout` rather than remove-and-add, for [move]'s reason: re-adding a `ComposeView` would
+     * restart composition and drop the very gesture stream whose lifetime this call exists to preserve.
+     *
+     * Returns false when the slot is not showing or the platform rejects the update. The caller must treat
+     * that as "the pass-through did not happen" and keep its own gesture safety rules; it is not an error
+     * that should crash the service.
+     */
+    fun setTouchable(slot: OverlaySlot, touchable: Boolean): Boolean {
+        val manager = windowManager ?: return false
+        val view = live[slot] ?: return false
+        val params = view.layoutParams as? WindowManager.LayoutParams ?: return false
+        val isTouchable = params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE == 0
+        if (isTouchable == touchable) return true
+        val previousFlags = params.flags
+        params.flags = if (touchable) {
+            params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        } else {
+            params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        }
+        return try {
+            manager.updateViewLayout(view, params)
+            true
+        } catch (gone: IllegalArgumentException) {
+            live.remove(slot)
+            false
+        } catch (refused: SecurityException) {
+            // The view may still be attached with the old flags. Restore the local LayoutParams too, or
+            // the next call would incorrectly return early as if this rejected update had succeeded.
+            params.flags = previousFlags
+            false
+        } catch (rejected: IllegalStateException) {
+            params.flags = previousFlags
+            false
+        }
+    }
+
     fun hide(slot: OverlaySlot) {
         val view = live.remove(slot) ?: return
         try {
@@ -444,6 +597,9 @@ class OverlayWindows(
         }
         if (fullScreen) {
             flags = flags or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+        }
+        if (secure) {
+            flags = flags or WindowManager.LayoutParams.FLAG_SECURE
         }
         return WindowManager.LayoutParams(
             if (fullScreen) WindowManager.LayoutParams.MATCH_PARENT else width,

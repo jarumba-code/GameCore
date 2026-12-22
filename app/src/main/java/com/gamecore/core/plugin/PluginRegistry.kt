@@ -124,7 +124,13 @@ data class PluginPreviewState(
     val sizeBytes: Long,
     /** The copy currently installed under this id, or null for a fresh install. */
     val replaces: InstalledPlugin? = null,
-    /** True when the id belongs to a plugin bundled inside the APK, which a file cannot replace. */
+    /**
+     * True when the id belongs to a plugin bundled inside the APK.
+     *
+     * A file picker preview is refused for it: an unverified package must not shadow the copy GameCore
+     * signed into its own APK. Discover is the exception, because its package is pinned by the curated
+     * index hash before the loader sees it.
+     */
     val replacingBundled: Boolean = false,
 ) {
     val id: String get() = plan.id
@@ -281,6 +287,24 @@ interface PluginRegistry {
     /** True once the first load from disk has finished, so the UI can tell "none" from "not yet read". */
     val isLoaded: StateFlow<Boolean>
 
+    /**
+     * Whether the appearance the first frame will use has been decided.
+     *
+     * This is deliberately **not** [isLoaded]. [isLoaded] means the whole catalogue has been read,
+     * which the plugin list, the overlay resolver and the widget resolver need — but the first frame
+     * needs none of them: it needs to know whether a plugin theme applies. This flips as soon as that
+     * question is answered, either because the selected theme has been read and published or because
+     * it is known that no plugin theme applies.
+     *
+     * The startup cover gates on this rather than on the catalogue, so a user with no plugin theme
+     * does not wait for a scan that changes nothing they can see, and a user with one sees it as soon
+     * as it is read instead of when the last plugin has been looked at.
+     *
+     * Defaults to [isLoaded] so an implementation that has nothing faster to offer — and every test
+     * fake that does not model the distinction — keeps the conservative behaviour.
+     */
+    val appearanceReady: StateFlow<Boolean> get() = isLoaded
+
     /** Reads bundled and sideloaded plugins from disk. Safe to call more than once. */
     suspend fun refresh()
 
@@ -373,6 +397,19 @@ interface PluginRegistry {
      * plugins. Returns true when the membership changed, false for an unknown group or plugin.
      */
     suspend fun setGroupMember(groupId: String, pluginId: String, member: Boolean): Boolean = false
+
+    /**
+     * Binds a custom group to a game, or clears the binding with a null [gamePackage].
+     *
+     * A game has at most one set: binding it again moves the binding off whichever group held it, in
+     * the same write. [gameLabel] is a readable copy of the profile's label so a set survives the
+     * profile being deleted; it is sanitised before storage and never used for identity.
+     */
+    suspend fun setGroupGame(
+        groupId: String,
+        gamePackage: String?,
+        gameLabel: String? = null,
+    ): Boolean = false
 
     /**
      * Applies a scheduler-owned theme without touching the user's manual selection.

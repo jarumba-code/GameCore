@@ -454,6 +454,23 @@
         </service>
 
         <!--
+          The stats tile: CPU and temperature from the monitor's last cached snapshot.
+          It reads a cache rather than starting a sampler, so a tile in the shade does
+          not become a second reason to read /proc/stat. Same exported + BIND_* pair
+          as the trigger tile, for the same reason: SystemUI is a different process.
+        -->
+        <service
+            android:name=".service.StatsTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_stat_gamecore"
+            android:label="@string/tile_stats_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!--
           The optional accessibility service that lets the volume-key shortcut work
           from inside another app.
 
@@ -480,6 +497,32 @@
             <meta-data
                 android:name="android.accessibilityservice"
                 android:resource="@xml/quick_trigger_accessibility" />
+        </service>
+
+        <!--
+          The optional accessibility service that plays recorded Actions gestures.
+
+          A separate component from the quick-trigger service above because the two
+          capabilities are unrelated: a user who wants the volume shortcut should not
+          have to grant touch injection, and a user who wants playback should not have
+          to grant key filtering. actions_playback_accessibility.xml declares no event
+          types and canRetrieveWindowContent="false"; canPerformGestures is the only
+          capability requested.
+
+          Exported and guarded by BIND_ACCESSIBILITY_SERVICE, which only the system
+          holds. The system binds it when the user enables it in Accessibility settings.
+        -->
+        <service
+            android:name=".service.ActionsPlaybackAccessibilityService"
+            android:exported="true"
+            android:label="@string/actions_accessibility_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/actions_playback_accessibility" />
         </service>
 
         <!--

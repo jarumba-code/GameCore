@@ -1,6 +1,6 @@
-# GameCore 5.1 feature map and user guide
+# GameCore 5.15 feature map and user guide
 
-This is the user-facing map of GameCore 5.1. It explains what each part of the app does, how the parts connect, what access each feature needs, and what GameCore deliberately cannot do.
+This is the user-facing map of GameCore 5.15. It explains what each part of the app does, how the parts connect, what access each feature needs, and what GameCore deliberately cannot do.
 
 > **The rule used throughout the app:** if GameCore cannot measure or confirm something, it says **Unavailable**, **Requires Shizuku**, **Not supported**, or gives the failure reason. It does not replace a missing reading with zero, estimate a value, or call an accepted request a successful change without reading it back.
 
@@ -167,7 +167,7 @@ RAM and temperature include short-lived trends made only from samples collected 
 
 **Settings → Appearance → Show GameCore stats on Home** can hide the five built-in live tiles. Plugin dashboard widgets remain, as do the Device, Status, and action cards.
 
-**Settings → Appearance → 3D Home stat designs** switches those five readings between the original rectangular cards and five distinct host-drawn instruments. The entire tile becomes the object: CPU is a pinned processor package whose die puts the fastest core tier in large blocks down the left and groups every slower core in the grid beside it, each cell showing that core's current clock and sized by its maximum clock; RAM is a square chip package with pins on all four sides, a printed RAM header, a horizontal meter and the percentage and used/total pair on its face; battery is a portrait pack with a terminal and lightning mark; temperature is a vertical bulb thermometer with a printed scale; and refresh rate is a rounded card with a recessed panel, a layered figure-eight glyph and the rate printed large over its caption. The reading is engraved into the face; it is not a small icon placed inside the old card. Every body, edge and face is drawn from the active theme's surfaces, outline and accent, so the objects blend into the dashboard and switch with light, dark, AMOLED and custom-accent themes. A core whose clock the kernel hides shows a dash in its cell rather than an invented frequency.
+**Settings → Appearance → 3D Home stat designs** switches those five readings between the original rectangular cards and five distinct host-drawn instruments. The entire tile becomes the object: CPU is a pinned processor package whose die puts the fastest core tier in large blocks down the left and groups every slower core in the grid beside it, each cell showing that core's current clock and sized by its maximum clock; RAM is a square chip package with pins on all four sides, a printed RAM header, a horizontal meter and the percentage and used/total pair on its face; battery is a portrait pack with a terminal and lightning mark; temperature is a vertical bulb thermometer with a printed scale; and refresh rate is a rounded card with a recessed panel, a layered figure-eight glyph and the rate printed large over its caption. The reading is engraved into the face; it is not a small icon placed inside the old card. Every body, edge and face is drawn from the active theme's surfaces, outline and accent, so the objects blend into the dashboard and switch with light, dark, AMOLED and custom-accent themes. A core whose clock the kernel hides shows a dash in its cell rather than an invented frequency. The expand control in the Live performance header opens the same panel full-screen; its Performance and Graphs tabs lead to the existing Performance screen, and Details still opens that screen directly.
 
 ### Device, Status, Overlays, and Tools
 
@@ -302,6 +302,7 @@ The dock is a second draggable, edge-snapping surface. It has independent size, 
 
 - **Crosshair** offers eleven vector styles plus an imported PNG, with size, thickness, gap, rotation, opacity, color, position, and saved presets.
 - **HUD builder** creates named layouts from live stats. Drag items in a preview, change the stat, text size, opacity, color, label, and background plate, then select the layout in a profile.
+- **On-screen counters** reads the FPS and ping a game draws in its own HUD. Tap **Counters** in the panel, draw one box over each number, type the values shown, and let the two-second pass learn that game's digits. The setup is saved per game and screen size; the readings are separate HUD stats, are stored with the session, and are graphed on their own. They are never averaged with the platform frame rate or the network probe, and an uncalibrated game shows "n/a" instead of a guess.
 - **Scout** magnifies the center of the shared screen feed. It does not read another player’s state.
 - **Hunt** draws a whole-screen Movie, Instrument, Film, or Sketch color grade.
 - **Wheels** is a visual sensitivity guide and affects sensitivity only inside GameCore’s own Aim Lab. It cannot change another game’s input.
@@ -341,6 +342,8 @@ Device actions on this screen are offered only when they need no missing target 
 ## 8. Sessions and reports
 
 The Sessions tab merges game sessions and Aim Lab runs into one history. It provides All/Games/Aim Lab filters, optional per-game filters, sorting, an all-time summary, the current live recording, and explicit deletion actions.
+
+The **Trends** section is for game sessions only. Choose All games or one recorded game and compare the last 7, 30, or 90 local calendar days with the equally long period immediately before them. Cards report measured average FPS, temperature, reliable battery drain, and total play time; daily charts can switch to a table carrying the same values. Missing readings stay missing rather than becoming zero. A conditions banner names substantial changes in heat, charging, session length, or play frequency that could explain a delta. Stored sessions do not contain per-frame timing, so 1% lows and frame-time jank are explicitly unavailable instead of estimated from an average.
 
 ### What a tracked game session stores
 
@@ -436,6 +439,8 @@ They cannot run scripts, native code, a WebView, arbitrary network access, arbit
 
 Settings includes language selection, Follow system/Dark/Light/AMOLED themes, eight accents plus a custom color, Android 12+ dynamic color, compact density, built-in Home-stat visibility, a 3D/original Home-stat design switch, Redline skin, a background image and readability scrim, app icon choice, in-app font scale, animation policy, and haptics. **Theme Library** adds a searchable grid of the 254 bundled plugin themes, previewed in their own palettes and applied through the same single-choice registry selection.
 
+On a cold launch, a full-screen mark covers the app until the plugin registry has finished its first read, with a minimum display so a warm launch does not flicker and a bounded maximum so a slow or broken plugin install cannot hold the app. This is what keeps Home from drawing its 3D metric instruments for a frame before the stored 2D choice arrives, and what lets a plugin theme and its material appear before the first screen instead of settling over it. **Settings › Behavior › Startup** chooses Orbit (counter-rotating arcs), Pulse (expanding ripples), Minimal (a still mark with one progress line) or Off (no cover). The global animation policy and the system animator scale turn the chosen composition static rather than removing it; Off is the way to remove it entirely. Home now also seeds its stat-card choice from the saved settings on its first frame, so the cover hides only the genuinely asynchronous work.
+
 Accessibility settings include Aim Lab target palettes, a left-handed Aim Lab layout, and larger touch targets. These do not silently change text scale or unrelated spacing.
 
 ### Theme Engine, schedule, and dashboard
@@ -481,7 +486,7 @@ It cannot reach a game’s private sandbox, executable code, or another package�
 | **App icon** | Select a bundled launcher icon. |
 | **Display & text** | In-app font scale and text-size presets. |
 | **Accessibility** | Aim Lab target palette, handedness, larger touch targets. |
-| **Behavior** | Animation policy and haptics. |
+| **Behavior** | Animation policy, startup animation style, and haptics. |
 | **Overlays** | Overlay, dock, crosshair, Scout, Hunt, Wheels, HUD, and feature gates. |
 | **Games** | Automatic apply, keep-screen-awake, safety notices, detection interval, never-close list, storage, quick trigger, Aim Lab. |
 | **Detection** | Current exclusion count and pinned profile; editing lives on Games. |

@@ -35,6 +35,396 @@ object WhatsNewRegistry {
 
     val releases: List<ReleaseNote> = listOf(
         ReleaseNote(
+            versionCode = 83,
+            versionName = "5.19.0",
+            date = "2026-12-14",
+            features = listOf(
+                FeatureNote(
+                    "FPS and ping from the game itself",
+                    "Calibrate the two numbers a game draws on screen and GameCore reads them " +
+                        "with a 20-frame vote, showing n/a rather than guessing when the value " +
+                        "is unclear. Calibration keeps the two rectangles and learned digit " +
+                        "shapes only, never a screenshot or a frame.",
+                ),
+                FeatureNote(
+                    "Separate from gamecore's own measurements",
+                    "Screen-read FPS and ping get their own HUD stats, session columns and " +
+                        "report lines so they are never mixed with the platform frame rate or " +
+                        "the network probe. The calibration overlay is hidden from capture on " +
+                        "secure screens.",
+                ),
+            ),
+        ),
+        ReleaseNote(
+            versionCode = 82,
+            versionName = "5.18.1",
+            date = "2026-12-13",
+            features = listOf(
+                FeatureNote(
+                    "The plugin theme arrives at once",
+                    "A plugin theme used to wait for GameCore to read the whole plugin library " +
+                        "first, which could take seconds and kept the phone busy. The theme you " +
+                        "picked is now read on its own before that, and the rest of the library " +
+                        "loads behind it.",
+                ),
+                FeatureNote(
+                    "Less work every launch",
+                    "GameCore's built-in plugins no longer need reading again from scratch on each " +
+                        "start, and the record of what was already checked is kept somewhere the " +
+                        "system will not clear when storage runs low.",
+                ),
+            ),
+        ),
+        ReleaseNote(
+            versionCode = 81,
+            versionName = "5.18.0",
+            date = "2026-12-09",
+            features = listOf(
+                FeatureNote(
+                    "Faster start",
+                    "The opening cover now stays for 0.3 seconds at its shortest instead of 0.9, " +
+                        "and its mark settles within that beat. Later launches also stop re-reading " +
+                        "and re-hashing every bundled plugin: the first launch after an install or " +
+                        "update verifies them, and the next reuses that verified result.",
+                ),
+                FeatureNote(
+                    "Clearer words",
+                    "The longest explanations in Setup, Backup, Sessions and Permissions are " +
+                        "shorter and use plainer language. All 51 languages were updated together, " +
+                        "and the facts are unchanged: what stays on the device, what a restore " +
+                        "replaces, and what each permission is for.",
+                ),
+            ),
+        ),
+        ReleaseNote(
+            versionCode = 80,
+            versionName = "5.17.0",
+            date = "2026-12-05",
+            features = listOf(
+                FeatureNote(
+                    "Scheduled backups",
+                    "Pick a folder once and GameCore writes a backup there weekly, surviving " +
+                        "reboots and app updates. The schedule offers daily and thirty-day runs too, " +
+                        "and a manual Back up now uses the same folder and the same document.",
+                ),
+                FeatureNote(
+                    "Told only when it fails",
+                    "A successful scheduled backup is silent. A failed one posts a single " +
+                        "notification that says whether the folder needs choosing again or the file " +
+                        "could not be written; the card shows the last successful run.",
+                ),
+                FeatureNote(
+                    "Stats in Quick Settings",
+                    "A GameCore stats tile shows CPU load and temperature from the last snapshot " +
+                        "the monitor took. It reads the cache rather than starting a sampler, says " +
+                        "when there is no recent reading, and opens Performance when tapped.",
+                ),
+            ),
+        ),
+        ReleaseNote(
+            versionCode = 79,
+            versionName = "5.16.0",
+            date = "2026-12-04",
+            features = listOf(
+                FeatureNote(
+                    "Fifty-one languages",
+                    "Home, Settings, Sessions, Backup & restore and Permissions now read in every " +
+                        "language GameCore offers, with right-to-left Arabic, Hebrew, Persian and Urdu " +
+                        "laying the same screens out from the other side.",
+                ),
+                FeatureNote(
+                    "Nothing lost in translation",
+                    "Every catalogue carries the same keys as English, no line is blank, and every " +
+                        "positional marker survives translation. A line with no translation yet still " +
+                        "falls back to English instead of disappearing.",
+                ),
+                FeatureNote(
+                    "Readable at any size",
+                    "The localized screens keep their layout at 200% font scale, from the Settings hero " +
+                        "and shortcut tiles to the session dialogs and permission cards.",
+                ),
+            ),
+        ),
+        ReleaseNote(
+            versionCode = 78,
+            versionName = "5.15.1",
+            date = "2026-12-04",
+            features = listOf(
+                FeatureNote(
+                    "Full-screen 3D Stats",
+                    "The Live performance header on Home now has an expand control that opens the " +
+                        "same instrument panel full-screen, with the existing Performance and Graphs " +
+                        "tabs. Details still opens the Performance screen directly.",
+                ),
+                FeatureNote(
+                    "Searchable",
+                    "3D Stats is in the global search index, so the screen can be found by name, " +
+                        "\"instrument\", \"cores\" or any of the readings it draws.",
+                ),
+            ),
+        ),
+        ReleaseNote(
+            versionCode = 77,
+            versionName = "5.15.0",
+            date = "2026-12-02",
+            features = listOf(
+                FeatureNote(
+                    "3D Stats",
+                    "Home's Live performance section now draws CPU cores, memory banks, the battery, " +
+                        "temperature and refresh rate as hardware whose shape carries the reading. The " +
+                        "existing 3D Home switch turns the panel on or off. Every value comes from the " +
+                        "existing monitor; a sensor this device does not expose says N/A rather than " +
+                        "guessing.",
+                ),
+                FeatureNote(
+                    "Reduced effects",
+                    "A Settings switch keeps the 3D instrument shapes on Home but stops their pulse, " +
+                        "scrolling wave and glow. Low-RAM devices turn it on automatically.",
+                ),
+            ),
+        ),
+        ReleaseNote(
+            versionCode = 76,
+            versionName = "5.14.0",
+            date = "2026-12-01",
+            features = listOf(
+                FeatureNote(
+                    "Actions: touch recording",
+                    "With Shizuku, Actions reads a touchscreen's kernel event node and keeps every " +
+                        "finger, position, pressure and microsecond timestamp. Without a readable " +
+                        "touchscreen node recording is unavailable and says why, rather than " +
+                        "capturing a partial stream and calling it the feature.",
+                ),
+                FeatureNote(
+                    "True multi-touch playback",
+                    "Playback injects Android's own multi-pointer MotionEvent stream through the " +
+                        "existing Shizuku bridge, so a sequence that holds several fingers down " +
+                        "replays as one gesture. A sequence this device cannot inject is refused, " +
+                        "never flattened into sequential taps.",
+                ),
+                FeatureNote(
+                    "A labelled single-pointer fallback",
+                    "Without Shizuku, GameCore's accessibility service can play one-finger " +
+                        "sequences as real gestures. Multi-finger sequences are still refused, and " +
+                        "the editor, monitor and diagnostics name the backend that actually ran.",
+                ),
+                FeatureNote(
+                    "Editor, triggers and volume keys",
+                    "Edit at stroke granularity: delete a stroke or a whole finger, move it, re-time " +
+                        "the sequence, play a prefix, repeat or loop, and chain other sequences once. " +
+                        "Each game profile gets ten floating triggers and independent Volume Up / " +
+                        "Volume Down bindings, claimed only while the tracked game is in front.",
+                ),
+                FeatureNote(
+                    "Diagnostics and calibration",
+                    "A capability card reports what this device measured. Diagnostics lists the " +
+                        "touchscreen's nodes and raw axis ranges and stores an axis-correction switch " +
+                        "set for new recordings, so a sideways or mirrored capture can be corrected " +
+                        "without rewriting older ones.",
+                ),
+                FeatureNote(
+                    "Imported files are untrusted",
+                    "Import caps size, points, name length, chain length and delay, and checks " +
+                        "coordinates, times, pressure, finger ids and a recomputed duration before " +
+                        "anything reaches the database. A stored sequence with problems still opens " +
+                        "with those problems listed.",
+                ),
+            ),
+        ),
+        ReleaseNote(
+            versionCode = 75,
+            versionName = "5.13.1",
+            date = "2026-11-26",
+            features = listOf(
+                FeatureNote(
+                    "Startup lines in every language",
+                    "The startup mask's preparing and ready lines now have translations in all 51 " +
+                        "catalogues. Before this, 50 languages fell back to English for those two " +
+                        "lines while the rest of the screen stayed translated.",
+                ),
+            ),
+        ),
+        ReleaseNote(
+            versionCode = 74,
+            versionName = "5.13.0",
+            date = "2026-11-25",
+            features = listOf(
+                FeatureNote(
+                    "Render scale, scoped to the game",
+                    "On Android 13 and later with Shizuku, a profile's resolution preset now uses " +
+                        "Android's Game Mode: only that game is downscaled, the rest of the phone keeps " +
+                        "its own resolution, and the change applies the next time the game launches. " +
+                        "Android 13 needs a Performance or Battery mode for that; without one GameCore " +
+                        "keeps the whole-display route, as it does on Android 12 and below. Either way " +
+                        "the same restore row puts it back when the session ends.",
+                ),
+                FeatureNote(
+                    "A frame cap for rates the panel does not have",
+                    "A profile can now ask for 30 FPS on a 60 Hz-only screen. Rates the panel lists " +
+                        "stay refresh-rate modes; a rate it does not list is applied as an Android Game " +
+                        "Mode frame cap scoped to the game, on its next launch. Your performance mode " +
+                        "is written as Game Mode performance or battery where the device supports it. " +
+                        "The shell cannot read these overrides back, so the report says requested " +
+                        "rather than claiming it confirmed them.",
+                ),
+                FeatureNote(
+                    "Efficiency preset",
+                    "One action in the profile editor sets Battery mode, the lowest frame rate this " +
+                        "device can hold, 60% render scale, thermal step-down and the Shizuku " +
+                        "optimizations. It is a shortcut over fields you can still see and change " +
+                        "individually — not a hidden mode.",
+                ),
+                FeatureNote(
+                    "Frames per watt",
+                    "A session report now shows frames per watt when the device measured battery " +
+                        "current, voltage and frame rate together. The figure is the average frame " +
+                        "rate divided by the average measured draw, and the row says exactly that. " +
+                        "Sessions on a charger never get one, and a device that reports none of these " +
+                        "gets the reason instead of a number.",
+                ),
+                FeatureNote(
+                    "GPU clock in the HUD",
+                    "The live stat list now includes GPU clock in MHz, read from the kernel's devfreq " +
+                        "node. Like GPU usage it reads n/a with the reason on devices that do not " +
+                        "publish a frequency, and never shows a fabricated 0.",
+                ),
+            ),
+        ),
+        ReleaseNote(
+            versionCode = 73,
+            versionName = "5.12.0",
+            date = "2026-11-23",
+            features = listOf(
+                FeatureNote(
+                    "Crashes leave a record",
+                    "GameCore now keeps a log history for app and game crashes. A game crash is " +
+                        "read from Android's crash buffer when shell access is available; without it the " +
+                        "session boundary is recorded and the limit is stated. Any record can be copied " +
+                        "or shared, the history survives a restart, and a single switch turns capture off.",
+                ),
+                FeatureNote(
+                    "Discover plugins and their updates",
+                    "Discover reads a curated index kept in GameCore's repository, compares it with what " +
+                        "is installed, and lists available updates beside new plugins. Every download is " +
+                        "checked against the index's SHA-256 before the normal package loader and consent " +
+                        "screen see it, and an updated plugin arrives switched off with its grant cleared. " +
+                        "The updates include the plugins that ship inside GameCore: a downloaded copy is " +
+                        "the installed one until it is removed, when the bundled copy returns.",
+                ),
+                FeatureNote(
+                    "Plugin health without a score",
+                    "The plugin manager now says which plugins are running normally, stopped, " +
+                        "quarantined or unsupported, and why. The verdict comes from GameCore's own " +
+                        "registry and the calls the permission gate recorded this run, so there is no " +
+                        "backend rating and no number a plugin can inflate.",
+                ),
+                FeatureNote(
+                    "A plugin set for each game",
+                    "A custom plugin group can be bound to a game and switched on when that game starts. " +
+                        "A set only enables plugins whose permissions are already granted: it never " +
+                        "grants, never releases a quarantine and never overrides a suspension. The same " +
+                        "set is put back when the game stops, including after a process death.",
+                ),
+            ),
+        ),
+        ReleaseNote(
+            versionCode = 72,
+            versionName = "5.11.1",
+            date = "2026-11-22",
+            features = listOf(
+                FeatureNote(
+                    "The joystick under the wheel keeps working",
+                    "A gaming gesture now starts its injected touch at the wheel's centre, not at " +
+                        "wherever the thumb landed. A wheel placed over a game's movement stick presses " +
+                        "that stick where the game expects it, and movement stays relative to the thumb.",
+                ),
+                FeatureNote(
+                    "The wheel can always be dragged away",
+                    "A position lock no longer traps the wheel. Dragging it in positioning mode unlocks " +
+                        "and places it in the same gesture, while the floating emergency handle remains " +
+                        "independently movable.",
+                ),
+                FeatureNote(
+                    "Taps survive the hand-off, and failure lets go",
+                    "The wheel leaves touch mode and retries the first injected DOWN on a measured " +
+                        "schedule instead of dropping short taps. If the hand-off cannot succeed, the " +
+                        "wheel switches itself off rather than blocking the game's controls.",
+                ),
+            ),
+        ),
+        ReleaseNote(
+            versionCode = 71,
+            versionName = "5.11",
+            date = "2026-11-21",
+            features = listOf(
+                FeatureNote(
+                    "A real amplified wheel",
+                    "The High Sensitivity Wheel now processes a bounded virtual joystick into a " +
+                        "Shizuku-injected touch stream. Profiles cover 1×–4× gain, independent axes, " +
+                        "deadzone, radius, curves, inversion and optional smoothing.",
+                ),
+                FeatureNote(
+                    "Profiles and an emergency handle",
+                    "Named profiles, optional game bindings, calibration and positioning share one " +
+                        "floating control. Its position persists, but injection never re-enables itself " +
+                        "after GameCore restarts.",
+                ),
+                FeatureNote(
+                    "Injection starts with a warning and an escape route",
+                    "The first enable requires an at-your-own-risk acknowledgement. During play the " +
+                        "wheel hands touches through to the game, targets the detected game uid where " +
+                        "Android supports it, reports measured app and binder timing, and cancels held " +
+                        "pointers on every shutdown path.",
+                ),
+            ),
+        ),
+        ReleaseNote(
+            versionCode = 70,
+            versionName = "5.10.1",
+            date = "2026-11-20",
+            features = listOf(
+                FeatureNote(
+                    "Seven, thirty or ninety days at a glance",
+                    "Sessions now has a Trends section with per-game and all-games views. Average " +
+                        "FPS, temperature, battery drain and play time are compared with the same " +
+                        "number of days immediately before the selected range.",
+                ),
+                FeatureNote(
+                    "Frame evidence without invented precision",
+                    "The section names the best and worst measured session by average frame rate. " +
+                        "It does not manufacture 1% lows or jank from a stored window average; it " +
+                        "states that those need per-frame history the current recorder does not keep.",
+                ),
+                FeatureNote(
+                    "A chart that can also be read",
+                    "Daily line and bar charts have a day-by-day table, spoken high and low " +
+                        "summaries, labelled deltas and gaps for readings the device did not expose. " +
+                        "A conditions banner calls out changed heat, charging or play patterns before " +
+                        "a difference is attributed to the game.",
+                ),
+                FeatureNote(
+                    "History reads stay bounded",
+                    "Trend totals are grouped by local day and package inside fixed date windows. " +
+                        "Smart Intelligence now asks SQLite only for the recent or post-baseline " +
+                        "sessions its rules can use instead of loading all session history.",
+                ),
+                FeatureNote(
+                    "A calmer start",
+                    "A full-screen mark now covers the first seconds of a launch while plugins and " +
+                        "the saved theme load. Home no longer draws the 3D metric instruments for a " +
+                        "frame before the stored card choice arrives, and a plugin-themed install " +
+                        "opens on its own colours instead of flashing the house theme first.",
+                ),
+                FeatureNote(
+                    "A startup look you choose",
+                    "Settings → Behavior offers Orbit, Pulse, Minimal or Off. The three looks share " +
+                        "the same mark and progress line; Off shows the app immediately. Animations " +
+                        "off, or the system's remove-animations switch, leaves the cover in place " +
+                        "with its motion stopped.",
+                ),
+            ),
+        ),
+        ReleaseNote(
             versionCode = 67,
             versionName = "5.8",
             date = "2026-11-20",

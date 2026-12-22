@@ -2,6 +2,7 @@ package com.gamecore.di
 
 import android.content.Context
 import androidx.room.Room
+import com.gamecore.data.database.ActionsDao
 import com.gamecore.data.database.ColorPresetDao
 import com.gamecore.data.database.ConfigBackupDao
 import com.gamecore.data.database.ControllerProfileDao
@@ -15,6 +16,7 @@ import com.gamecore.data.database.HudLayoutDao
 import com.gamecore.data.database.PluginAutomationEventDao
 import com.gamecore.data.database.RestorePointDao
 import com.gamecore.data.database.RomDao
+import com.gamecore.data.database.ScreenReadDao
 import com.gamecore.data.database.SessionDao
 import com.gamecore.data.database.SmartIntelligenceDao
 import com.gamecore.data.preferences.DatabaseKeyStore
@@ -84,6 +86,9 @@ object DatabaseModule {
     fun gameProfileDao(database: GameCoreDatabase): GameProfileDao = database.gameProfiles()
 
     @Provides
+    fun actionsDao(database: GameCoreDatabase): ActionsDao = database.actions()
+
+    @Provides
     fun hudLayoutDao(database: GameCoreDatabase): HudLayoutDao = database.hudLayouts()
 
     @Provides
@@ -122,6 +127,9 @@ object DatabaseModule {
     @Provides
     fun smartIntelligenceDao(database: GameCoreDatabase): SmartIntelligenceDao =
         database.smartIntelligence()
+
+    @Provides
+    fun screenReadDao(database: GameCoreDatabase): ScreenReadDao = database.screenReads()
 
     /**
      * Loads `libsqlcipher.so`.

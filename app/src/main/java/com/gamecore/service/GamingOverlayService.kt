@@ -9,24 +9,36 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.widget.Toast
 import android.view.MotionEvent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.gamecore.MainActivity
 import com.gamecore.R
+import com.gamecore.actions.ActionsController
+import com.gamecore.actions.overlay.ActionsOverlay
 import com.gamecore.core.common.AccessLevel
 import com.gamecore.core.common.Formatters
 import com.gamecore.core.common.NotificationChannels
@@ -60,6 +72,12 @@ import com.gamecore.core.model.TurboGaugeChoice
 import com.gamecore.core.model.VolumeTriggerBinding
 import com.gamecore.core.model.VolumeTriggerButton
 import com.gamecore.core.model.VolumeTriggerConfig
+import com.gamecore.core.model.WheelButtonConfig
+import com.gamecore.core.model.WheelOperatingMode
+import com.gamecore.core.model.WheelProfile
+import com.gamecore.core.overlay.WheelPowerButton
+import com.gamecore.core.overlay.WheelQuickPanel
+import com.gamecore.core.overlay.WheelStick
 import com.gamecore.core.overlay.ApplyDiff
 import com.gamecore.core.overlay.CrosshairOverlay
 import com.gamecore.core.overlay.DockAction
@@ -83,6 +101,7 @@ import com.gamecore.core.overlay.MacroChip
 import com.gamecore.core.overlay.MacroCodec
 import com.gamecore.core.overlay.MagnifierOverlay
 import com.gamecore.core.overlay.ScoutOverlay
+import com.gamecore.core.overlay.ScreenReadCalibrationOverlay
 import com.gamecore.core.overlay.WheelOverlay
 import com.gamecore.core.overlay.OverlayAction
 import com.gamecore.core.overlay.OverlayControlPanel
@@ -91,6 +110,7 @@ import com.gamecore.core.overlay.OverlayFrame
 import com.gamecore.core.overlay.OverlayLevel
 import com.gamecore.core.overlay.OverlayLevelState
 import com.gamecore.core.overlay.OverlayPanelState
+import com.gamecore.core.overlay.OverlayPalette
 import com.gamecore.core.overlay.OverlayPlacement
 import com.gamecore.core.overlay.AspectChips
 import com.gamecore.core.overlay.CrosshairChips
@@ -138,6 +158,9 @@ import com.gamecore.core.sensors.MotionFrame
 import com.gamecore.core.sensors.MotionReading
 import com.gamecore.core.sensors.MotionReadingReader
 import com.gamecore.core.sensors.MotionSampler
+import com.gamecore.core.screenread.CounterSetup
+import com.gamecore.core.screenread.ScreenReadCalibration
+import com.gamecore.core.screenread.ScreenReadCalibrationState
 import com.gamecore.core.system.AudioControls
 import com.gamecore.core.system.ControlOutcome
 import com.gamecore.core.system.DisplayControls
@@ -146,11 +169,16 @@ import com.gamecore.core.system.RefreshRateController
 import com.gamecore.core.system.ScreenCaptureController
 import com.gamecore.core.system.ScreenRotation
 import com.gamecore.core.system.TorchControls
+import com.gamecore.core.wheel.InjectionBackendStatus
+import com.gamecore.core.wheel.InjectionState
+import com.gamecore.core.wheel.WheelController
+import com.gamecore.core.wheel.WheelRuntimeState
 import com.gamecore.data.preferences.SecurePreferenceStore
 import com.gamecore.data.repository.ColorPresetRepository
 import com.gamecore.data.repository.CrosshairRepository
 import com.gamecore.data.repository.GameProfileRepository
 import com.gamecore.data.repository.HudLayoutRepository
+import com.gamecore.data.repository.ScreenReadRepository
 import com.gamecore.domain.color.ColorApplyResult
 import com.gamecore.domain.color.ColorCorrectionController
 import com.gamecore.domain.display.DisplaySizeController
@@ -168,6 +196,7 @@ import com.gamecore.domain.overlay.QuickApp
 import com.gamecore.domain.overlay.QuickAppLauncher
 import com.gamecore.domain.overlay.QuickLaunchOutcome
 import com.gamecore.ui.capture.CaptureConsentActivity
+import com.gamecore.ui.Destination
 import com.gamecore.ui.components.InstantReplayChip
 import com.gamecore.ui.plugins.render.PluginNodeTree
 import dagger.hilt.android.AndroidEntryPoint
@@ -230,6 +259,9 @@ class GamingOverlayService : GameCoreService() {
     @Inject lateinit var crosshairs: CrosshairRepository
 
     @Inject lateinit var hudLayouts: HudLayoutRepository
+
+    /** The per-game screen-read calibrations; the only place the overlay layer reads or writes one. */
+    @Inject lateinit var screenReads: ScreenReadRepository
 
     /**
      * The profile table, read for one question only: does the game in front have a volume trigger on it
@@ -311,6 +343,34 @@ class GamingOverlayService : GameCoreService() {
      */
     @Inject lateinit var pluginRegistry: PluginRegistry
 
+    /**
+     * The High Sensitivity Wheel's runtime owner.
+     *
+     * The service draws the wheel and hands it raw pointer samples; the controller owns the mode, the
+     * profile maths and the privileged binder. Injecting it rather than keeping a second copy here is what
+     * makes the floating handle, the settings screen and the overlay agree about whether injection is on.
+     */
+    @Inject lateinit var wheel: WheelController
+
+    /**
+     * The Actions recorder/playback orchestrator.
+     *
+     * Injected rather than constructed here because its state must outlive this service: a recording
+     * started over a game continues when the overlay is torn down and rebuilt, and the app screen reads
+     * the same controller. The service supplies the foreground game and the windows; it does not own the
+     * session.
+     */
+    @Inject lateinit var actions: ActionsController
+
+    /**
+     * The Actions trigger and status windows.
+     *
+     * Null until [onCreate] has built the window manager, and null again after [onDestroy] detaches it.
+     * Kept as a field rather than created per reconcile because it holds the record of which trigger is
+     * drawn in which slot.
+     */
+    private var actionsOverlay: ActionsOverlay? = null
+
     override val notificationId: Int = NotificationChannels.ID_OVERLAY
 
     override val serviceType: Int = TYPE_SPECIAL_USE
@@ -319,6 +379,37 @@ class GamingOverlayService : GameCoreService() {
     private val host = OverlayViewHost()
 
     private var windows: OverlayWindows? = null
+
+    /**
+     * The game the user asked to calibrate, while the consent sheet is (or may still be) up.
+     *
+     * Held here rather than in the window because there is no window yet: the layer can only open after a
+     * projection exists, so the request has to survive the round trip through the consent Activity. The
+     * timestamp lets a declined prompt expire instead of opening the layer minutes later when some other
+     * feature happens to grant a projection.
+     */
+    private var pendingScreenReadPackage: String? = null
+
+    private var pendingScreenReadAtMillis: Long = 0L
+
+    /** The game the calibration window currently belongs to, or null when it is not up. */
+    private var screenReadCalibrationPackage: String? = null
+
+    /** What that game had saved before this pass, so the surface can prefill and offer Forget. */
+    private var screenReadCalibrationInitial: ScreenReadCalibration? = null
+
+    /** The setup the user just sent to be learned, kept to redraw the result after the window was hidden. */
+    private var screenReadSetupInFlight: CounterSetup? = null
+
+    /**
+     * The live reading a recalibration interrupted, so cancelling puts it back.
+     *
+     * Opening the surface has to stop the sampler: the layer covers the counters with a scrim and two
+     * boxes, and reading through it would read the overlay's own pixels. Stopping there must not also
+     * throw away a reading the user already had — cancelling a recalibration should leave the game as it
+     * was, not turn the feature off.
+     */
+    private var screenReadResumeCalibration: ScreenReadCalibration? = null
 
     /**
      * Which plugin module is currently drawn in each plugin slot.
@@ -640,6 +731,30 @@ class GamingOverlayService : GameCoreService() {
     private var draggingDock = false
 
     /**
+     * True between the wheel handle's first drag frame and the finger lifting.
+     *
+     * The handle's position lives in [com.gamecore.core.model.WheelButtonConfig], and a preference write
+     * landing mid-drag would otherwise reconcile it back to its stored fraction from under the finger. The
+     * wheel itself has its own flag for the same reason: dragging it in positioning mode must not be undone
+     * by a profile edit arriving from the settings screen.
+     */
+    private var draggingWheelButton = false
+    private var draggingWheelStick = false
+
+    /**
+     * The slice of wheel runtime state that changes a window.
+     *
+     * Comparing this rather than the whole [com.gamecore.core.wheel.WheelRuntimeState] is what keeps a
+     * per-sample diagnostics count from reconciling every overlay window at 120 Hz.
+     */
+    private data class WheelSurfaceKey(
+        val mode: WheelOperatingMode,
+        val arming: Boolean,
+        val quickPanelOpen: Boolean,
+        val profile: WheelProfile,
+    )
+
+    /**
      * The gap between the finger and the dock window's top-left, latched on the first frame of a drag and
      * cleared when it ends.
      *
@@ -739,7 +854,14 @@ class GamingOverlayService : GameCoreService() {
         super.onCreate()
         if (!goForeground()) return
         host.start()
-        windows = OverlayWindows(this, permissions)
+        val manager = OverlayWindows(this, permissions)
+        windows = manager
+        // Attached after the manager exists and before the first reconcile, so the first foreground game
+        // already has its triggers when the overlay comes up. The overlay owns its own collection of
+        // controller state; the service only hands it the windows and the accent.
+        actionsOverlay = ActionsOverlay(this, actions, lifecycleScope, accent).also {
+            it.attach(manager, host)
+        }
         observe()
     }
 
@@ -793,6 +915,14 @@ class GamingOverlayService : GameCoreService() {
      */
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        // The calibrated rectangles are pixel coordinates, so a rotation or resize makes them describe
+        // different pixels. An open surface is closed and a live reader stopped rather than carried across;
+        // calibrating again is the only honest answer for the new geometry.
+        if (capture.screenReadRunning.value || capture.screenReadHeld.value ||
+            windows?.isVisible(OverlaySlot.SCREEN_READ_CALIBRATION) == true
+        ) {
+            cancelScreenReadCalibration(resumePrevious = false)
+        }
         closePanel()
         // Anchored to the button, which is about to be rescaled to a new position — the same reason the
         // panel closes on a rotation rather than being carried across.
@@ -811,6 +941,29 @@ class GamingOverlayService : GameCoreService() {
         // throws, and a receiver left behind by a dying service is a logged leak.
         screenReceiver?.let { receiver -> runCatching { unregisterReceiver(receiver) } }
         screenReceiver = null
+        // The wheel goes first: this cancels an injected pointer and unbinds the shell-uid helper, so a
+        // service teardown can never leave a finger held down in another app. It also clears the runtime
+        // stick flag, which is what keeps injection off after the next process start.
+        closeWheelQuickPanel()
+        wheel.disengage()
+        // Actions' windows come down through their own manager first, so its slot bookkeeping is cleared
+        // rather than left believing a window is up after hideAll empties the map.
+        actionsOverlay?.detach()
+        actionsOverlay = null
+        // Screen reading is an overlay feature. When this service goes, its sampler and any consent held
+        // for a calibration go with it; the capture service is told so it can settle its own notification
+        // instead of staying foreground behind a reader nothing can display.
+        pendingScreenReadPackage = null
+        if (capture.screenReadRunning.value || capture.screenReadHeld.value) {
+            capture.stopScreenRead()
+            capture.releaseScreenReadHold()
+            runCatching {
+                ContextCompat.startForegroundService(
+                    this,
+                    ScreenRecordingService.intentFor(this, CapturePurpose.STOP_SCREEN_READ),
+                )
+            }
+        }
         windows?.hideAll()
         windows = null
         // After the windows, never before: `DESTROYED` disposes every composition, and a composition
@@ -821,6 +974,17 @@ class GamingOverlayService : GameCoreService() {
     }
 
     // ------------------------------------------------------------------------------- observation
+
+    /**
+     * The uid the injector should address, or -1 when the package is not visible to this user.
+     *
+     * The same value [com.gamecore.core.wheel.WheelController] resolves for its own stream. Duplicating
+     * the four lines rather than calling into the wheel keeps Actions usable when the wheel is disabled;
+     * -1 is the helper's documented "inject untargeted" value, so a failure here is a fallback rather
+     * than a broken session.
+     */
+    private fun resolveGameUid(packageName: String): Int =
+        runCatching { packageManager.getApplicationInfo(packageName, 0).uid }.getOrDefault(-1)
 
     private fun observe() {
         watchScreenState()
@@ -841,6 +1005,53 @@ class GamingOverlayService : GameCoreService() {
         // the dock is up, and none of that moves the desired request, so like the button's config it needs
         // its own collector to re-place and redraw the live window.
         lifecycleScope.launch { preferences.dock.collect { reconcile() } }
+        // The wheel's durable config drives its handle, its size and its profile library. A profile edit
+        // made from the settings screen has to resize or re-place the live window, and the handle's
+        // visibility has to follow its own persisted flag.
+        lifecycleScope.launch { preferences.wheel.collect { reconcile() } }
+        lifecycleScope.launch {
+            // Only the facts that change a *window* reach reconcile. The controller republishes runtime
+            // state with fresh diagnostics on every injected sample, and reconciling at pointer rate would
+            // be exactly the UI work the input path must not wait for.
+            wheel.state
+                .map { WheelSurfaceKey(it.mode, it.arming, it.quickPanelOpen, it.effectiveProfile) }
+                .distinctUntilChanged()
+                .collect { reconcile() }
+        }
+        lifecycleScope.launch {
+            // The wheel leaves touch mode for the whole gesture. When its UP arrives before the hand-off
+            // has finished, restoring touchability there would make the retry land on the wheel again.
+            // The controller says when no gesture remains; only then does the ring become touchable.
+            wheel.handoffFinished.collect {
+                if (!wheel.isGestureActive()) {
+                    windows?.setTouchable(OverlaySlot.WHEEL_STICK, true)
+                }
+            }
+        }
+        lifecycleScope.launch {
+            // Screen off is a gesture loss, not a mode change. Release the helper's pointer immediately;
+            // the wheel may stay armed for when the screen comes back, but nothing may remain held down.
+            screenInteractive.collect { interactive ->
+                if (!interactive) {
+                    wheel.releaseAll("The screen turned off.")
+                    windows?.setTouchable(OverlaySlot.WHEEL_STICK, true)
+                }
+            }
+        }
+        lifecycleScope.launch {
+            // Automatic per-game profile selection. The coordinator already resolves the foreground game
+            // for the session and the panel header, so the wheel reads the same fact rather than running
+            // a second detector of its own.
+            coordinator.gaming.collect { game ->
+                if (wheel.setGame(game.playing, game.gameLabel)) {
+                    // setGame cancels any stream before changing the target uid. That cancellation may
+                    // have happened while the stick was in pass-through mode, so make the next gesture
+                    // reachable again. Do not do this for identical state emissions: those can occur
+                    // while a legitimate gesture is still in flight.
+                    windows?.setTouchable(OverlaySlot.WHEEL_STICK, true)
+                }
+            }
+        }
         // The Instant Replay save controls (§3.6) are up exactly while the rolling buffer runs, which is
         // capture state rather than a desired-overlay request — so their show/hide rides the buffer's own
         // running flag. The paused, saving and window flows are read inside the window's content with
@@ -889,6 +1100,82 @@ class GamingOverlayService : GameCoreService() {
         lifecycleScope.launch { resolveHud() }
         lifecycleScope.launch { streamReadings() }
         lifecycleScope.launch { streamMotion() }
+        lifecycleScope.launch {
+            // Screen reading is bound to the game in front. A calibration belongs to one package and one
+            // display geometry; carrying it into the next game would aim two rectangles at whatever now
+            // occupies those pixels. The collector runs on every switch, including to null, so closing a
+            // game also takes its sampler down without waiting for the service to be destroyed.
+            coordinator.gaming
+                .map { it.playing }
+                .distinctUntilChanged()
+                .collect { playing ->
+                    // A pending calibration belongs to the game that asked for it. Switching games before
+                    // consent lands must not open two rectangles over the new game's HUD.
+                    if (pendingScreenReadPackage != null && pendingScreenReadPackage != playing) {
+                        pendingScreenReadPackage = null
+                    }
+                    if (screenReadCalibrationPackage != null &&
+                        screenReadCalibrationPackage != playing
+                    ) {
+                        // No resume: the previous game's rectangles do not describe this one, and the
+                        // sampler is stopped on the next line anyway.
+                        cancelScreenReadCalibration(resumePrevious = false)
+                    }
+                    stopScreenReadService()
+                    if (playing == null) return@collect
+                    if (capture.screenReadHeld.value) return@collect
+                    if (!capture.hasProjection()) return@collect
+                    if (screenReads.calibrationFor(playing) == null) return@collect
+                    // Through the service: the projection may outlive the service that granted it, and
+                    // a mirror display is only allowed while a mediaProjection service is foreground.
+                    startScreenReadService(playing)
+                }
+        }
+        lifecycleScope.launch {
+            // A pending calibration waits for the consent the tap could not obtain from a service. The
+            // window goes up only once a projection exists, so the system sheet is never drawn behind a
+            // full-screen touchable layer.
+            capture.projectionActive.collect { active ->
+                if (!active) {
+                    // The projection was revoked while the surface was up. There is nothing left to learn
+                    // from, so the layer comes down instead of leaving a Learn button that cannot work.
+                    if (screenReadCalibrationPackage != null ||
+                        windows?.isVisible(OverlaySlot.SCREEN_READ_CALIBRATION) == true
+                    ) {
+                        cancelScreenReadCalibration(resumePrevious = false)
+                    }
+                    return@collect
+                }
+                val waiting = pendingScreenReadPackage ?: return@collect
+                pendingScreenReadPackage = null
+                if (SystemClock.elapsedRealtime() - pendingScreenReadAtMillis > SCREEN_READ_PENDING_TIMEOUT_MILLIS) {
+                    return@collect
+                }
+                // The projection is live now, so the service must not settle between this and the first
+                // Learn tap. holdScreenRead is idempotent and PREPARE already set it; setting it here too
+                // covers the path where the projection came from some other feature's consent.
+                capture.holdScreenRead()
+                openScreenReadCalibration(waiting)
+            }
+        }
+        lifecycleScope.launch {
+            // The learn pass hides the window while it captures, then publishes a result. Re-show the same
+            // surface — same boxes, same values — so the user sees what was learned and can save or adjust.
+            capture.screenReadCalibration.collect { state ->
+                if (state is ScreenReadCalibrationState.Idle ||
+                    state is ScreenReadCalibrationState.Collecting
+                ) {
+                    return@collect
+                }
+                val packageName = screenReadCalibrationPackage ?: return@collect
+                if (windows?.isVisible(OverlaySlot.SCREEN_READ_CALIBRATION) == true) return@collect
+                showScreenReadCalibration(
+                    packageName = packageName,
+                    initial = screenReadCalibrationInitial,
+                    seed = screenReadSetupInFlight,
+                )
+            }
+        }
         lifecycleScope.launch {
             // The panel header names the game and its session timer; both change without any overlay
             // window changing, so the panel state is refreshed rather than the windows reconciled.
@@ -949,6 +1236,10 @@ class GamingOverlayService : GameCoreService() {
                 .collectLatest { playing ->
                     if (playing == null) {
                         frontProfile.value = null
+                        // No game means no Actions profile and no triggers. The controller keeps any
+                        // recording or playback that is already running: a game closing mid-session is
+                        // exactly when the status chip's Stop has to keep working.
+                        actions.setForegroundGame(null, null, null)
                         // Reconciled on the way out as well as the way in, and this is the branch that
                         // matters: the marker is drawn for the *tracked game's* point, so a game closing
                         // must take the mark down with it. Without this the mark would sit on the home
@@ -957,6 +1248,14 @@ class GamingOverlayService : GameCoreService() {
                     } else {
                         profiles.observeProfileFor(playing).collect {
                             frontProfile.value = it
+                            // The Actions profile is associated by package name, not by GameCore's
+                            // profile id: a game with no GameCore profile still gets Actions triggers,
+                            // and a GameCore profile that is disabled must not disable them.
+                            actions.setForegroundGame(
+                                packageName = playing,
+                                label = it?.label ?: playing,
+                                uid = resolveGameUid(playing),
+                            )
                             // Every emission, not only the first. The marker window is driven off this
                             // profile's trigger config, so a point placed — by this service's own placement
                             // overlay or by the profile editor on another screen — has to reach reconcile()
@@ -1177,10 +1476,15 @@ class GamingOverlayService : GameCoreService() {
     private fun publishReadings() {
         val snapshot = monitor.snapshots.value
         val elapsed = sessionElapsedMillis()
+        // The screen-read pair travels alongside the snapshot rather than inside it: the game's own
+        // counters are not part of a `PerformanceSnapshot`, and putting them there would invite an
+        // average with the platform's frame rate. The reader keeps them under their own stats.
+        val screenRead = capture.screenReadValues.value
         pillReadings.value = HudStatReader.readAll(
             stats = preferences.overlay.value.normalised().stats,
             snapshot = snapshot,
             sessionElapsedMillis = elapsed,
+            screenRead = screenRead,
         )
         // The turbo panel's two gauges are sampled separately from the pill's selection: the gauge's
         // stat is a property of the panel, not of the pill, and a user who never put CPU in the pill
@@ -1193,7 +1497,9 @@ class GamingOverlayService : GameCoreService() {
         // have built a HUD containing the same stat. Read fresh each tick rather than cached, so a module
         // appearing mid-session is sampled on the next interval without restarting the loop.
         val wanted = (hudLayout.value?.widgets?.map { it.stat }.orEmpty() + pluginModuleStats()).distinct()
-        hudReadings.value = wanted.associateWith { HudStatReader.read(it, snapshot, elapsed) }
+        hudReadings.value = wanted.associateWith {
+            HudStatReader.read(it, snapshot, elapsed, screenRead = screenRead)
+        }
         // The button's dot rides the same sample. NONE until the first snapshot lands, and NONE for OK,
         // WARM and an unavailable temperature — only HOT and CRITICAL draw, so the button is silent unless
         // there is something worth glancing at.
@@ -1213,9 +1519,12 @@ class GamingOverlayService : GameCoreService() {
         val snapshot = monitor.snapshots.value
         val elapsed = sessionElapsedMillis()
         val button = preferences.floatingButton.value
+        // The screen-read pair travels the same way it does for the pill: a gauge set to game FPS or
+        // ping must read the game's own counter rather than the reader's "no calibration" note.
+        val screenRead = capture.screenReadValues.value
         turboReadings.value = listOf(button.turboLeftGauge, button.turboRightGauge)
             .distinct()
-            .associateWith { HudStatReader.read(it.stat, snapshot, elapsed) }
+            .associateWith { HudStatReader.read(it.stat, snapshot, elapsed, screenRead = screenRead) }
     }
 
     private fun sessionElapsedMillis(): Long? {
@@ -1252,6 +1561,7 @@ class GamingOverlayService : GameCoreService() {
             // explicit close also drops its in-progress state, which hideAll() alone would leave behind to be
             // re-seeded if the service came back up.
             closeTriggerPlacement()
+            closeWheelQuickPanel()
             manager.hideAll()
             stopSelf()
             return
@@ -1301,6 +1611,33 @@ class GamingOverlayService : GameCoreService() {
         } else {
             closeDockPanel()
             manager.hide(OverlaySlot.DOCK)
+        }
+        // The High Sensitivity Wheel's two windows. The handle is a persisted emergency control and is
+        // independent of whether the wheel is armed; the stick is runtime-only and its request is set by
+        // WheelController, which never restores it across a process. The stick is drawn only when there is a
+        // live mode, and its content collects the controller's state for the actual injection readout.
+        if (request.wheelButton) {
+            showWheelButton(preferences.wheel.value.normalised().button)
+        } else {
+            closeWheelQuickPanel()
+            manager.hide(OverlaySlot.WHEEL_BUTTON)
+        }
+        val wheelRuntime = wheel.state.value
+        if (request.wheelStick && wheelRuntime.mode != WheelOperatingMode.DISABLED) {
+            showWheelStick(wheelRuntime)
+        } else {
+            manager.hide(OverlaySlot.WHEEL_STICK)
+        }
+        // The stick is normally touchable, but a gaming gesture turns it off while its fingerprint would
+        // otherwise swallow the events it is injecting. Any mode that is not GAMING must put touchability
+        // back even if no UP arrived (a mode change from the quick panel, or a lost gesture).
+        if (wheelRuntime.mode != WheelOperatingMode.GAMING) {
+            manager.setTouchable(OverlaySlot.WHEEL_STICK, true)
+        }
+        if (request.wheelButton && wheelRuntime.quickPanelOpen) {
+            showWheelQuickPanel()
+        } else {
+            closeWheelQuickPanel()
         }
         // The §3.7.1 trigger mark. The one window here whose show/hide is not read off `request`, because
         // there is no overlay toggle for it and there should not be: it is not a surface the user turns on,
@@ -1414,6 +1751,29 @@ class GamingOverlayService : GameCoreService() {
             manager.move(OverlaySlot.DOCK, placed.x, placed.y)
             lastDockFrame = currentDock
             persistDockPlacement(currentDock, placed)
+        }
+        // The wheel handle stores one fraction rather than a pair per orientation, so a rotation simply
+        // re-resolves it on the new screen; there is nothing to carry across and nothing to write back.
+        val currentWheelButton = wheelButtonFrame()
+        if (currentWheelButton != null && manager.isVisible(OverlaySlot.WHEEL_BUTTON)) {
+            val config = preferences.wheel.value.normalised().button
+            val placed = currentWheelButton.fromFraction(
+                PositionFraction(config.xFraction, config.yFraction),
+                snapToEdge = config.snapToEdge,
+            )
+            manager.move(OverlaySlot.WHEEL_BUTTON, placed.x, placed.y)
+        }
+        // The real wheel stores its centre, so the same re-resolution is a centre calculation rather
+        // than a top-left placement.
+        val currentWheelStick = manager.frameFor(OverlaySlot.WHEEL_STICK)
+        if (currentWheelStick != null && manager.isVisible(OverlaySlot.WHEEL_STICK)) {
+            val profile = wheel.state.value.effectiveProfile.normalised()
+            val left = (profile.xFraction * currentWheelStick.screenWidth -
+                currentWheelStick.windowWidth / 2f).roundToInt()
+            val top = (profile.yFraction * currentWheelStick.screenHeight -
+                currentWheelStick.windowHeight / 2f).roundToInt()
+            val placed = currentWheelStick.clamp(left, top)
+            manager.move(OverlaySlot.WHEEL_STICK, placed.x, placed.y)
         }
     }
 
@@ -1698,6 +2058,393 @@ class GamingOverlayService : GameCoreService() {
             portrait = frame.isPortrait,
             xFraction = fraction.xFraction,
             yFraction = fraction.yFraction,
+        )
+    }
+
+    // ------------------------------------------------------------------------------------ wheel
+
+    /**
+     * Adds the High Sensitivity Wheel's handle, or moves the one that is up.
+     *
+     * The handle is the emergency control the feature is built around: it is restored from
+     * [WheelButtonConfig] on every launch, and it stays on screen whether the wheel is armed or not. A
+     * button that only existed while injection was running could not be used to stop injection after
+     * something went wrong.
+     *
+     * The window is a fixed square of [WheelButtonConfig.sizeDp] and the composable reads its own config
+     * from [SecurePreferenceStore.wheel], so a change of icon, opacity or fade recomposes rather than
+     * re-adds. Its position is a fraction of the usable screen, like the floating button and the dock.
+     */
+    private fun showWheelButton(config: WheelButtonConfig) {
+        val manager = windows ?: return
+        val frame = wheelButtonFrame() ?: return
+        val placement = frame.fromFraction(
+            PositionFraction(config.xFraction, config.yFraction),
+            snapToEdge = config.snapToEdge,
+        )
+        if (manager.isVisible(OverlaySlot.WHEEL_BUTTON)) {
+            // Not while a finger is on it, for the reason every other draggable window here gives: a
+            // preference write landing mid-drag would pull the handle off the finger.
+            if (!draggingWheelButton) manager.move(OverlaySlot.WHEEL_BUTTON, placement.x, placement.y)
+            return
+        }
+        manager.show(
+            slot = OverlaySlot.WHEEL_BUTTON,
+            spec = OverlayWindowSpec(x = placement.x, y = placement.y, touchable = true),
+            host = host,
+        ) {
+            val live by preferences.wheel.collectAsState()
+            // Only the fields this button draws are compared. The controller republishes diagnostics on
+            // every injected sample, and recomposing the emergency switch at pointer rate would put
+            // Compose work on the same main thread the injection path is using.
+            val runtime by remember {
+                wheel.state
+                    .map { WheelButtonSurface(it.mode, it.arming, it.injector.status) }
+                    .distinctUntilChanged()
+            }.collectAsState(
+                initial = wheel.state.value.let {
+                    WheelButtonSurface(it.mode, it.arming, it.injector.status)
+                },
+            )
+            WheelPowerButton(
+                config = live.normalised().button,
+                state = runtime.asRuntimeState(),
+                positionProvider = ::wheelButtonOffset,
+                onTap = { wheel.toggle() },
+                onLongPress = { wheel.toggleQuickPanel() },
+                onDragTo = ::dragWheelButtonTo,
+                onDragFinished = ::finishWheelButtonDrag,
+            )
+        }
+    }
+
+    /** The screen as the wheel handle sees it, estimated before the view has been measured. */
+    private fun wheelButtonFrame(): OverlayFrame? {
+        val manager = windows ?: return null
+        val margin = px(EDGE_MARGIN_DP)
+        manager.frameFor(OverlaySlot.WHEEL_BUTTON, margin)?.let { return it }
+        val size = px(preferences.wheel.value.normalised().button.sizeDp)
+        return manager.frameFor(size, size, margin)
+    }
+
+    /** Where the handle is right now, for a drag that must start from the window's real position. */
+    private fun wheelButtonOffset(): IntOffset {
+        val live = windows?.positionOf(OverlaySlot.WHEEL_BUTTON)
+        if (live != null) return IntOffset(live.x, live.y)
+        val frame = wheelButtonFrame() ?: return IntOffset.Zero
+        val config = preferences.wheel.value.normalised().button
+        val placed = frame.fromFraction(
+            PositionFraction(config.xFraction, config.yFraction),
+            snapToEdge = config.snapToEdge,
+        )
+        return IntOffset(placed.x, placed.y)
+    }
+
+    /** One handle drag frame: clamp and move. Nothing is written until the finger lifts. */
+    private fun dragWheelButtonTo(x: Int, y: Int) {
+        val manager = windows ?: return
+        draggingWheelButton = true
+        // The quick panel hangs off the handle; dragging a stale anchor around is worse than closing it.
+        closeWheelQuickPanel()
+        val clamped = wheelButtonFrame()?.clamp(x, y) ?: return
+        manager.move(OverlaySlot.WHEEL_BUTTON, clamped.x, clamped.y)
+    }
+
+    /** The finger lifted on the handle: clamp once more, then persist the fraction. */
+    private fun finishWheelButtonDrag() {
+        val manager = windows ?: return
+        draggingWheelButton = false
+        val frame = wheelButtonFrame() ?: return
+        val current = manager.positionOf(OverlaySlot.WHEEL_BUTTON) ?: return
+        val config = preferences.wheel.value.normalised().button
+        val placed = frame.place(current.x, current.y, config.snapToEdge)
+        manager.move(OverlaySlot.WHEEL_BUTTON, placed.x, placed.y)
+        val fraction = frame.fractionOf(placed.x, placed.y)
+        wheel.updateConfig { config ->
+            config.copy(
+                button = config.button.copy(
+                    xFraction = fraction.xFraction,
+                    yFraction = fraction.yFraction,
+                ),
+            )
+        }
+    }
+
+    /**
+     * Adds the real wheel, or moves the one that is up.
+     *
+     * A bounded square window, deliberately: a full-screen touchable layer would swallow every tap in the
+     * game, and the wheel has no business being anywhere the user did not put it. The window is shown
+     * only when [WheelController] has a live mode — in GAMING that means the injector has already
+     * reported ready, so there is never a touchable ring that injects nothing.
+     *
+     * A change of diameter re-adds the window because [OverlayWindows.move] cannot resize; everything
+     * else (style, accent, opacity, sensitivity readout) arrives through the collected flows.
+     */
+    private fun showWheelStick(runtime: WheelRuntimeState) {
+        val manager = windows ?: return
+        val profile = runtime.effectiveProfile.normalised()
+        val size = px(profile.diameterDp).coerceAtLeast(1)
+        val measured = manager.frameFor(OverlaySlot.WHEEL_STICK)
+        if (measured != null && (measured.windowWidth != size || measured.windowHeight != size)) {
+            manager.hide(OverlaySlot.WHEEL_STICK)
+        }
+        val frame = manager.frameFor(size, size)
+        if (!frame.isMeasured) return
+        // The profile stores the centre, because that is what the user aims at. The window is placed by
+        // its top-left, because that is what WindowManager stores.
+        val left = (profile.xFraction * frame.screenWidth - size / 2f).roundToInt()
+        val top = (profile.yFraction * frame.screenHeight - size / 2f).roundToInt()
+        val placement = frame.clamp(left, top)
+
+        if (manager.isVisible(OverlaySlot.WHEEL_STICK)) {
+            if (!draggingWheelStick) manager.move(OverlaySlot.WHEEL_STICK, placement.x, placement.y)
+            return
+        }
+        manager.show(
+            slot = OverlaySlot.WHEEL_STICK,
+            spec = OverlayWindowSpec(
+                x = placement.x,
+                y = placement.y,
+                width = size,
+                height = size,
+                touchable = true,
+            ),
+            host = host,
+        ) {
+            // The mode and the profile change rarely; the vector changes at the visual rate. Separating
+            // them keeps a 120 Hz diagnostics publication from rebuilding the wheel canvas on top of the
+            // live-frame redraw that is actually wanted.
+            val surface by remember {
+                wheel.state
+                    .map { WheelSurfaceKey(it.mode, it.arming, it.quickPanelOpen, it.effectiveProfile) }
+                    .distinctUntilChanged()
+            }.collectAsState(initial = wheel.state.value.let {
+                WheelSurfaceKey(it.mode, it.arming, it.quickPanelOpen, it.effectiveProfile)
+            })
+            val vector by wheel.liveFrame.collectAsState()
+            WheelStick(
+                profile = surface.profile,
+                mode = surface.mode,
+                liveFrame = vector,
+                positionProvider = ::wheelStickOffset,
+                onTouch = ::onWheelStickTouch,
+                onDragTo = ::dragWheelStickTo,
+                onDragFinished = ::finishWheelStickDrag,
+                onUnlock = wheel::unlockPosition,
+            )
+        }
+    }
+
+    /**
+     * The wheel stick's touch path, with the overlay hand-off around it.
+     *
+     * In GAMING the window is made `FLAG_NOT_TOUCHABLE` on DOWN, before the controller processes the
+     * gesture. `InputDispatcher` keeps delivering the physical stream to a window it already latched even
+     * after the flag changes, so the thumb stays connected to the wheel while the *injected* events can
+     * reach the game underneath. The controller decides how long to wait for the flag and takes the wheel
+     * down if the hand-off never succeeds. Touchability is restored on UP/CANCEL so the next gesture lands
+     * on the wheel again.
+     *
+     * The injected stream is anchored at the wheel's centre, not the finger. That is what lets a wheel
+     * placed over a game's existing joystick activate that joystick at the point the game expects; an
+     * off-centre thumb no longer starts the game's touch outside its own activation area.
+     *
+     * Failure to apply the flag is a failed start: the wheel is switched off rather than left consuming
+     * touches while injecting nothing.
+     */
+    private fun onWheelStickTouch(
+        action: Int,
+        x: Float,
+        y: Float,
+        eventTime: Long,
+        downTime: Long,
+    ): Boolean {
+        val manager = windows
+        val runtime = wheel.state.value
+        if (action == MotionEvent.ACTION_DOWN && runtime.mode == WheelOperatingMode.GAMING) {
+            if (!runtime.injector.canInject) {
+                wheel.disengage(
+                    "The injector is not ready. The wheel was switched off so the game stays playable.",
+                )
+                return true
+            }
+            if (manager?.setTouchable(OverlaySlot.WHEEL_STICK, false) != true) {
+                wheel.disengage(
+                    "The wheel could not leave touch mode. It was switched off so the game stays playable.",
+                )
+                return true
+            }
+        }
+        val centre = wheelStickCentre()
+        val consumed = wheel.onTouch(
+            action,
+            x,
+            y,
+            eventTime,
+            downTime,
+            originX = centre?.first ?: x,
+            originY = centre?.second ?: y,
+        )
+        if (action == MotionEvent.ACTION_UP ||
+            action == MotionEvent.ACTION_CANCEL ||
+            (action == MotionEvent.ACTION_DOWN && !consumed)
+        ) {
+            // A UP can arrive while the first DOWN is still being handed to the game. Restoring
+            // touchability here would make the hand-off retry land on the wheel itself, so the
+            // controller's completion signal above is what puts the ring back into touch mode.
+            if (!wheel.isGestureActive()) {
+                manager?.setTouchable(OverlaySlot.WHEEL_STICK, true)
+            }
+        }
+        return consumed
+    }
+
+    /** The wheel window's centre in screen pixels, or null before the window has been laid out. */
+    private fun wheelStickCentre(): Pair<Float, Float>? {
+        val manager = windows ?: return null
+        val position = manager.positionOf(OverlaySlot.WHEEL_STICK) ?: return null
+        val frame = manager.frameFor(OverlaySlot.WHEEL_STICK) ?: return null
+        return (position.x + frame.windowWidth / 2f) to (position.y + frame.windowHeight / 2f)
+    }
+
+    /** Where the real wheel is right now, for a positioning drag. */
+    private fun wheelStickOffset(): IntOffset {
+        val live = windows?.positionOf(OverlaySlot.WHEEL_STICK)
+        if (live != null) return IntOffset(live.x, live.y)
+        return IntOffset.Zero
+    }
+
+    /** One positioning drag frame: clamp the wheel to the screen. Nothing is written until release. */
+    private fun dragWheelStickTo(x: Int, y: Int) {
+        val manager = windows ?: return
+        draggingWheelStick = true
+        val frame = manager.frameFor(OverlaySlot.WHEEL_STICK) ?: return
+        val clamped = frame.clamp(x, y)
+        manager.move(OverlaySlot.WHEEL_STICK, clamped.x, clamped.y)
+    }
+
+    /**
+     * The positioning drag ended: persist the wheel centre as a fraction of the screen.
+     *
+     * Unlike the handle and the dock this is a centre, not a top-left — the wheel is a circle under a thumb
+     * and its stored position is where the thumb aims, not where the window happens to begin.
+     */
+    private fun finishWheelStickDrag() {
+        val manager = windows ?: return
+        draggingWheelStick = false
+        val frame = manager.frameFor(OverlaySlot.WHEEL_STICK) ?: return
+        val current = manager.positionOf(OverlaySlot.WHEEL_STICK) ?: return
+        val placed = frame.clamp(current.x, current.y)
+        manager.move(OverlaySlot.WHEEL_STICK, placed.x, placed.y)
+        val centreX = placed.x + frame.windowWidth / 2f
+        val centreY = placed.y + frame.windowHeight / 2f
+        wheel.updatePosition(
+            xFraction = (centreX / frame.screenWidth.coerceAtLeast(1)).coerceIn(0f, 1f),
+            yFraction = (centreY / frame.screenHeight.coerceAtLeast(1)).coerceIn(0f, 1f),
+        )
+    }
+
+    /**
+     * Opens the wheel's quick controls against its handle.
+     *
+     * Placed exactly as the floating button's quick sheet is: hugging the nearer screen edge and growing
+     * down from the handle when there is room, up from it when there is not. The width is fixed and known
+     * before layout, which is what lets x be exact; the height is not, which is why the upward case anchors
+     * the bottom edge instead of estimating one.
+     *
+     * No watch is started: every value the panel draws comes from [WheelController.state] and
+     * [SecurePreferenceStore.wheel], collected inside the window, and the panel has no session clock or
+     * auto-close deadline to poll.
+     */
+    private fun showWheelQuickPanel() {
+        val manager = windows ?: return
+        if (manager.isVisible(OverlaySlot.WHEEL_QUICK_PANEL)) return
+        val width = px(WHEEL_QUICK_PANEL_WIDTH_DP)
+        val margin = px(EDGE_MARGIN_DP)
+        val gap = px(PANEL_GAP_DP)
+        val frame = manager.frameFor(width, 0, margin)
+        val placement = manager.positionOf(OverlaySlot.WHEEL_BUTTON)
+        val handle = manager.frameFor(OverlaySlot.WHEEL_BUTTON)
+        val handleTop = placement?.y ?: 0
+        val handleHeight = handle?.windowHeight ?: 0
+        val handleCentreX = (placement?.x ?: 0) + (handle?.windowWidth ?: 0) / 2
+
+        val onLeft = frame.isMeasured && handleCentreX < frame.screenWidth / 2
+        val x = if (onLeft) margin else maxOf(margin, frame.maxX)
+
+        val roomBelow = frame.screenHeight - (handleTop + handleHeight + gap) - margin
+        val roomAbove = handleTop - gap - margin
+        val below = !frame.isMeasured || roomBelow >= roomAbove
+        val y = if (below) {
+            (handleTop + handleHeight + gap).coerceAtLeast(margin)
+        } else {
+            (frame.screenHeight - (handleTop - gap)).coerceAtLeast(0)
+        }
+
+        val shown = manager.show(
+            slot = OverlaySlot.WHEEL_QUICK_PANEL,
+            spec = OverlayWindowSpec(
+                x = x,
+                y = y,
+                width = width,
+                touchable = true,
+                dismissOnOutsideTouch = true,
+                anchorBottom = !below,
+            ),
+            host = host,
+        ) {
+            val runtime by wheel.state.collectAsState()
+            val config by preferences.wheel.collectAsState()
+            WheelQuickPanel(
+                state = runtime,
+                profiles = config.normalised().profiles,
+                onMode = wheel::setMode,
+                onPower = { wheel.toggle() },
+                onPrecision = wheel::setPrecision,
+                onTurbo = wheel::setTurbo,
+                onLock = { wheel.toggleLock() },
+                onSensitivity = { wheel.nudgeSensitivity(it) },
+                onSelectProfile = wheel::selectProfile,
+                onOpenSettings = {
+                    closeWheelQuickPanel()
+                    openApp(Destination.Wheels.EXTERNAL)
+                },
+                onHideButton = {
+                    closeWheelQuickPanel()
+                    wheel.setButtonVisible(false)
+                },
+                onClose = { closeWheelQuickPanel() },
+            )
+        }
+        // A window the platform refused must not leave the controller believing its panel is open: the
+        // handle would draw as expanded with nothing under it.
+        if (!shown) wheel.closeQuickPanel()
+    }
+
+    /** Takes the quick controls down. Safe to call when they are not up. */
+    private fun closeWheelQuickPanel() {
+        windows?.hide(OverlaySlot.WHEEL_QUICK_PANEL)
+        if (wheel.state.value.quickPanelOpen) wheel.closeQuickPanel()
+    }
+
+    /**
+     * The three fields [WheelPowerButton] actually draws, so diagnostics republishing does not recompose
+     * the emergency switch at pointer rate.
+     */
+    private data class WheelButtonSurface(
+        val mode: WheelOperatingMode,
+        val arming: Boolean,
+        val injector: InjectionBackendStatus,
+    ) {
+        /**
+         * A runtime state with only those fields carried over. The button reads nothing else, and the
+         * remaining defaults are the controller's own defaults rather than invented values.
+         */
+        fun asRuntimeState(): WheelRuntimeState = WheelRuntimeState(
+            mode = mode,
+            arming = arming,
+            injector = InjectionState(status = injector),
         )
     }
 
@@ -2225,6 +2972,306 @@ class GamingOverlayService : GameCoreService() {
         }
     }
 
+    // ----------------------------------------------------------------- screen-read counters
+
+    /**
+     * Asks for the calibration surface, through consent when no projection is held yet.
+     *
+     * The surface needs a projection (to learn the glyphs and then to read them), and the consent sheet
+     * cannot be raised over a full-screen touchable layer. So the request is split: this opens consent,
+     * [openScreenReadCalibration] runs once a projection is live. When one is already live there is no
+     * edge to wait for, and the surface opens immediately.
+     */
+    private fun requestScreenReadCalibration() {
+        val packageName = coordinator.gaming.value.playing
+        if (packageName == null) {
+            toast(getString(R.string.overlay_screen_read_no_game))
+            return
+        }
+        closePanel()
+        pendingScreenReadAtMillis = SystemClock.elapsedRealtime()
+        if (capture.hasProjection()) {
+            pendingScreenReadPackage = null
+            lifecycleScope.launch { openScreenReadCalibration(packageName) }
+            return
+        }
+        pendingScreenReadPackage = packageName
+        startCapture(CapturePurpose.PREPARE_SCREEN_READ)
+    }
+
+    /**
+     * Opens the calibration surface for the game that was asked for, once a projection exists.
+     *
+     * The saved calibration is only a seed. A row made on another screen size is still read for its values,
+     * but its rectangles are not reused: the composable's `matching` check falls back to defaults for the
+     * current display, because moving yesterday's boxes onto a resized screen is how a number ends up being
+     * read from the wrong pixels.
+     */
+    private suspend fun openScreenReadCalibration(packageName: String) {
+        val manager = windows ?: return
+        if (manager.isVisible(OverlaySlot.SCREEN_READ_CALIBRATION)) return
+        val metrics = displayReader.mirrorMetrics()
+        if (metrics.widthPixels <= 0 || metrics.heightPixels <= 0) {
+            toast(getString(R.string.overlay_screen_read_failed))
+            return
+        }
+        // The live sampler cannot run under this layer: the scrim and the two boxes change the pixels the
+        // counters occupy. Remember what it was reading so Cancel can put it back, then take it down.
+        screenReadResumeCalibration = if (capture.screenReadRunning.value) {
+            screenReads.calibrationFor(packageName)
+        } else {
+            null
+        }
+        capture.stopScreenRead()
+        capture.holdScreenRead()
+        val initial = screenReads.latestFor(packageName)
+        capture.resetScreenReadCalibration()
+        showScreenReadCalibration(packageName = packageName, initial = initial, seed = null)
+    }
+
+    /**
+     * Puts the calibration surface up.
+     *
+     * `FLAG_SECURE` through [OverlayWindowSpec.secure] is load-bearing rather than defensive: the boxes are
+     * positioned over the game's own counters, so a screenshot taken while this is up would capture the
+     * pixels the user is aiming at.
+     */
+    private fun showScreenReadCalibration(
+        packageName: String,
+        initial: ScreenReadCalibration?,
+        seed: CounterSetup?,
+    ) {
+        val manager = windows ?: return
+        val metrics = displayReader.mirrorMetrics()
+        if (metrics.widthPixels <= 0 || metrics.heightPixels <= 0) {
+            toast(getString(R.string.overlay_screen_read_failed))
+            return
+        }
+        screenReadCalibrationPackage = packageName
+        screenReadCalibrationInitial = initial
+        val shown = manager.show(
+            OverlaySlot.SCREEN_READ_CALIBRATION,
+            OverlayWindowSpec(fullScreen = true, touchable = true, secure = true),
+            host,
+        ) {
+            val state by capture.screenReadCalibration.collectAsState()
+            val tint by accent.collectAsState()
+            val profile by frontProfile.collectAsState()
+            ScreenReadCalibrationOverlay(
+                gameLabel = profile?.label ?: packageName,
+                displayWidth = metrics.widthPixels,
+                displayHeight = metrics.heightPixels,
+                densityDpi = metrics.densityDpi,
+                initial = initial,
+                seedSetup = seed,
+                state = state,
+                accent = tint,
+                onLearn = ::learnScreenReadCounters,
+                onSave = { setup, bank -> saveScreenReadCalibration(packageName, setup, bank) },
+                onForget = { forgetScreenReadCalibration(packageName) },
+                onReset = {
+                    capture.resetScreenReadCalibration()
+                    screenReadSetupInFlight = null
+                },
+                onCancel = { cancelScreenReadCalibration() },
+            )
+        }
+        if (!shown) {
+            // The window manager refused the layer. Nothing can be drawn or learned, so the held consent
+            // goes back to whatever it was doing before the tap.
+            toast(getString(R.string.overlay_screen_read_failed))
+            cancelScreenReadCalibration()
+        }
+    }
+
+    /**
+     * Hides the surface and asks the capture service for a short learn pass.
+     *
+     * The window is hidden *before* the service captures: a full-screen layer over the game would cover the
+     * counters it is trying to read, and the scrim — light as it is — would change the pixel values the
+     * glyphs are learned from.
+     */
+    private fun learnScreenReadCounters(setup: CounterSetup) {
+        screenReadSetupInFlight = setup
+        windows?.hide(OverlaySlot.SCREEN_READ_CALIBRATION)
+        capture.resetScreenReadCalibration()
+        if (!capture.hasProjection()) {
+            capture.failScreenReadCalibration(getString(R.string.overlay_screen_read_consent_lost))
+            return
+        }
+        try {
+            ContextCompat.startForegroundService(
+                this,
+                ScreenRecordingService.screenReadCalibrationIntentFor(this, setup),
+            )
+        } catch (refused: IllegalStateException) {
+            capture.failScreenReadCalibration(getString(R.string.overlay_screen_read_failed))
+        } catch (denied: SecurityException) {
+            capture.failScreenReadCalibration(getString(R.string.overlay_screen_read_failed))
+        }
+    }
+
+    /**
+     * Saves what was learned and starts the live sampler on the same consent.
+     *
+     * The row is written before the sampler starts so a process death between the two leaves a calibration
+     * the next launch can use, rather than glyphs that existed only in memory. A failed start does not
+     * discard the row: the number is still valid, and the reason it could not run is shown.
+     */
+    private fun saveScreenReadCalibration(
+        packageName: String,
+        setup: CounterSetup,
+        bank: com.gamecore.core.screenread.GlyphBank,
+    ) {
+        lifecycleScope.launch {
+            val metrics = displayReader.mirrorMetrics()
+            if (metrics.widthPixels <= 0 || metrics.heightPixels <= 0) {
+                toast(getString(R.string.overlay_screen_read_failed))
+                return@launch
+            }
+            val calibration = ScreenReadCalibration(
+                packageName = packageName,
+                displayWidth = metrics.widthPixels,
+                displayHeight = metrics.heightPixels,
+                densityDpi = metrics.densityDpi,
+                setup = setup,
+                bank = bank,
+                updatedAtMillis = System.currentTimeMillis(),
+            )
+            screenReads.save(calibration)
+            // The row on disk is now what the surface would prefill from, whether the sampler starts or
+            // not. Keeping the old row here would offer Forget for a calibration that no longer exists
+            // and lose the values the user just confirmed if the surface has to come back.
+            screenReadCalibrationInitial = calibration
+            // The new calibration replaces whatever the interrupted sampler was using; resuming the old
+            // bank after a successful save would undo the save.
+            screenReadResumeCalibration = null
+            // Gone before the sampler starts, for the reason the learn pass hides it too: a secure layer
+            // still composited is read as black, and the first vote window would be built from nothing.
+            windows?.hide(OverlaySlot.SCREEN_READ_CALIBRATION)
+            if (capture.startScreenRead(calibration)) {
+                screenReadCalibrationPackage = null
+                screenReadCalibrationInitial = null
+                screenReadSetupInFlight = null
+                capture.releaseScreenReadHold()
+                toast(getString(R.string.overlay_screen_read_started))
+            } else {
+                // The row is kept — the rectangles and glyphs are valid even when this device refuses a
+                // second capture surface — and the surface comes back with the reason so the user can
+                // retry or cancel instead of being left with a hidden window and a held projection.
+                val reason = capture.screenReadValues.value.reason
+                    ?: getString(R.string.overlay_screen_read_failed)
+                capture.holdScreenRead()
+                capture.failScreenReadCalibration(reason)
+                showScreenReadCalibration(
+                    packageName = packageName,
+                    initial = screenReadCalibrationInitial,
+                    seed = screenReadSetupInFlight,
+                )
+                toast(reason)
+            }
+        }
+    }
+
+    /**
+     * Starts a saved calibration through the capture service.
+     *
+     * The service has to be foreground before the display is created, and the calibration is read
+     * there rather than passed in: rectangles are display pixels and a glyph bank is a large blob, so
+     * neither belongs in an Intent.
+     */
+    private fun startScreenReadService(packageName: String) {
+        try {
+            ContextCompat.startForegroundService(
+                this,
+                ScreenRecordingService.screenReadStartIntentFor(this, packageName),
+            )
+        } catch (refused: IllegalStateException) {
+            // The platform will not run the service. The HUD carries the reader's reason; there is
+            // nothing to toast for a reading that was started without the user tapping anything.
+        } catch (denied: SecurityException) {
+            // Same.
+        }
+    }
+
+    /**
+     * Stops the live sampler now and asks the capture service to settle its notification.
+     *
+     * The local stop makes the HUD drop the number on the same frame; the intent is what lets the
+     * service leave the foreground. Without it a game switch would leave the screen-read notification
+     * up behind no reader at all.
+     */
+    private fun stopScreenReadService() {
+        val wasActive = capture.screenReadRunning.value || capture.screenReadHeld.value
+        capture.stopScreenRead()
+        capture.releaseScreenReadHold()
+        if (!wasActive) return
+        try {
+            ContextCompat.startForegroundService(
+                this,
+                ScreenRecordingService.intentFor(this, CapturePurpose.STOP_SCREEN_READ),
+            )
+        } catch (refused: IllegalStateException) {
+            // Already gone; the sampler is down either way.
+        } catch (denied: SecurityException) {
+            // Same.
+        }
+    }
+
+    /** Removes every calibration for this game, on every screen it was made for. */
+    private fun forgetScreenReadCalibration(packageName: String) {
+        // Resuming the row that is about to be deleted would recreate the live reading Forget just removed.
+        cancelScreenReadCalibration(resumePrevious = false)
+        lifecycleScope.launch { screenReads.deleteFor(packageName) }
+    }
+
+    /**
+     * Takes the calibration surface down and lets the held projection go.
+     *
+     * The stop intent goes through the capture service rather than `stopService` here: a recording or a
+     * feed may be sharing the projection, and only that service knows what is left to host. When no
+     * projection is held there is nothing to stop and the local flags are the whole of it.
+     */
+    private fun cancelScreenReadCalibration(resumePrevious: Boolean = true) {
+        val hadProjection = capture.hasProjection()
+        // Before the local flags are cleared: this is what tells the capture service it has a
+        // notification to settle. A projection that was revoked while the surface was up leaves
+        // `hasProjection` false but the held flag true, and stopping on that flag alone would leave
+        // the mediaProjection service foreground behind nothing.
+        val wasActive = capture.screenReadRunning.value || capture.screenReadHeld.value
+        val resume = if (resumePrevious) screenReadResumeCalibration else null
+        screenReadCalibrationPackage = null
+        screenReadCalibrationInitial = null
+        screenReadSetupInFlight = null
+        screenReadResumeCalibration = null
+        windows?.hide(OverlaySlot.SCREEN_READ_CALIBRATION)
+        capture.resetScreenReadCalibration()
+        capture.stopScreenRead()
+        // A reading that was live before the surface opened comes back on the same consent. Only when it
+        // was actually live: a resume with no previous sampler would arm a feature the user never turned on.
+        val metrics = displayReader.mirrorMetrics()
+        if (resume != null && hadProjection &&
+            metrics.widthPixels > 0 && metrics.heightPixels > 0 &&
+            resume.matches(metrics.widthPixels, metrics.heightPixels, metrics.densityDpi) &&
+            capture.startScreenRead(resume)
+        ) {
+            capture.releaseScreenReadHold()
+            return
+        }
+        capture.releaseScreenReadHold()
+        if (!wasActive) return
+        try {
+            ContextCompat.startForegroundService(
+                this,
+                ScreenRecordingService.intentFor(this, CapturePurpose.STOP_SCREEN_READ),
+            )
+        } catch (refused: IllegalStateException) {
+            // The projection is already gone; there is nothing left to keep alive.
+        } catch (denied: SecurityException) {
+            // Same.
+        }
+    }
+
     /**
      * Opens the full-screen surface the player aims through to place a trigger point (§3.7.1).
      *
@@ -2498,6 +3545,7 @@ class GamingOverlayService : GameCoreService() {
         ModuleStat.FPS -> HudStat.FRAME_RATE
         ModuleStat.CPU -> HudStat.CPU_USAGE
         ModuleStat.GPU -> HudStat.GPU_USAGE
+        ModuleStat.GPU_CLOCK -> HudStat.GPU_CLOCK
         ModuleStat.RAM -> HudStat.RAM_USAGE
         ModuleStat.BATTERY -> HudStat.BATTERY_LEVEL
         // Battery temperature rather than CPU: `HudStat.CPU_TEMPERATURE.isAlwaysAvailable` is false
@@ -2518,8 +3566,8 @@ class GamingOverlayService : GameCoreService() {
     private fun ModuleStat.motionReading(): MotionReading? = when (this) {
         ModuleStat.ROTATION_RATE -> MotionReading.ROTATION_RATE
         ModuleStat.MOVEMENT -> MotionReading.MOVEMENT
-        ModuleStat.FPS, ModuleStat.CPU, ModuleStat.GPU, ModuleStat.RAM,
-        ModuleStat.BATTERY, ModuleStat.TEMP -> null
+        ModuleStat.FPS, ModuleStat.CPU, ModuleStat.GPU, ModuleStat.GPU_CLOCK,
+        ModuleStat.RAM, ModuleStat.BATTERY, ModuleStat.TEMP -> null
     }
 
     /**
@@ -2719,6 +3767,8 @@ class GamingOverlayService : GameCoreService() {
             pillVisible = OverlaySlot.PILL in visible,
             crosshairVisible = OverlaySlot.CROSSHAIR in visible,
             hudVisible = OverlaySlot.HUD in visible,
+            wheelButtonVisible = OverlaySlot.WHEEL_BUTTON in visible,
+            wheelStickVisible = OverlaySlot.WHEEL_STICK in visible,
             hasPermission = manager?.canDraw() ?: false,
         )
         if (next == status) return
@@ -3064,6 +4114,38 @@ class GamingOverlayService : GameCoreService() {
             PanelTab.SESSION to listOf(
                 toggle("silence_dnd", OverlayAction.DO_NOT_DISTURB),
                 toggle("open_gamecore", OverlayAction.OPEN_APP),
+                PanelControl(id = "actions", label = "Actions") {
+                    // A panel control that opens a screen rather than toggling a device state. It is
+                    // still a PanelControl so the reachability map can promise it exists: the panel's
+                    // coverage test counts controls, not the shape of what they draw.
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(OverlayPalette.PanelPlate)
+                            .clickable {
+                                // The panel is a full-screen window; the app cannot come to the front
+                                // behind it. Closing first is also what the user sees: the panel goes,
+                                // then the editor arrives.
+                                closePanel()
+                                openApp(Destination.Actions.EXTERNAL)
+                            }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "Actions",
+                            color = OverlayPalette.Text,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp,
+                        )
+                        Text(
+                            text = "Record and replay touches · open the editor",
+                            color = OverlayPalette.Muted,
+                            fontSize = 11.sp,
+                        )
+                    }
+                },
             ),
         )
     }
@@ -4596,6 +5678,17 @@ class GamingOverlayService : GameCoreService() {
                     startCapture(CapturePurpose.START_REPLAY_BUFFER)
                 }
             }
+            // A one-shot surface, not a toggle with a stored flag: it goes up over the game, learns or is
+            // cancelled, and comes down. A second tap while it is up is Cancel, because the layer covers
+            // the panel that was tapped and the only way back to it is the surface's own buttons — a tap
+            // that did nothing would leave the user with no way out.
+            OverlayAction.SCREEN_READ -> {
+                if (windows?.isVisible(OverlaySlot.SCREEN_READ_CALIBRATION) == true) {
+                    cancelScreenReadCalibration()
+                } else {
+                    requestScreenReadCalibration()
+                }
+            }
             OverlayAction.FLASHLIGHT -> report(action, torch.toggle())
             OverlayAction.DO_NOT_DISTURB -> {
                 val silencing = audio.doNotDisturbState().valueOrNull?.isSilencing == true
@@ -4833,6 +5926,14 @@ class GamingOverlayService : GameCoreService() {
         const val QUICK_SHEET_WIDTH_DP = 300
 
         /**
+         * The wheel quick panel's window width, matching [WheelQuickPanel]'s own `PANEL_WIDTH`.
+         *
+         * Like [QUICK_SHEET_WIDTH_DP], fixing it before layout is what lets the opener place the edge
+         * exactly rather than estimating from an unmeasured view.
+         */
+        const val WHEEL_QUICK_PANEL_WIDTH_DP = 286
+
+        /**
          * How long after a quick-sheet slider stops moving before its value is written.
          *
          * The sheet's slider fires on every drag frame (§4 gives it one callback, not the panel's
@@ -4897,5 +5998,14 @@ class GamingOverlayService : GameCoreService() {
          * different thing from a row of one.
          */
         const val MIN_SELECTABLE_RATES = 2
+
+        /**
+         * How long a calibration request waits for its consent result before it is forgotten.
+         *
+         * The consent Activity has no cancellation callback to this service. If the user backs out of the
+         * system sheet, this is what stops the request from opening a surface a minute later when some
+         * other feature happens to grant a projection.
+         */
+        const val SCREEN_READ_PENDING_TIMEOUT_MILLIS = 60_000L
     }
 }

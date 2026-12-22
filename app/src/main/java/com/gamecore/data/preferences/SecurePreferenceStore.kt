@@ -9,6 +9,7 @@ import com.gamecore.core.model.AccentChoice
 import com.gamecore.core.model.AimLabOrientation
 import com.gamecore.core.model.AnimationsMode
 import com.gamecore.core.model.AppSettings
+import com.gamecore.core.model.BackupSchedule
 import com.gamecore.core.model.ColorCorrection
 import com.gamecore.core.model.ColorVisionFilter
 import com.gamecore.core.model.CustomCrosshairColours
@@ -32,8 +33,11 @@ import com.gamecore.core.model.QuickTriggerMethod
 import com.gamecore.core.model.QuickTriggerSettings
 import com.gamecore.aimlab.engine.TargetPalette
 import com.gamecore.core.model.RecordingQuality
+import com.gamecore.core.model.StartupAnimationStyle
 import com.gamecore.core.model.ThemeChoice
 import com.gamecore.core.model.TurboGaugeChoice
+import com.gamecore.core.model.WheelConfig
+import com.gamecore.core.model.WheelConfigCodec
 import com.gamecore.core.schedule.AppearanceSchedule
 import com.gamecore.core.schedule.AppearanceScheduleCodec
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -99,11 +103,17 @@ class SecurePreferenceStore @Inject constructor(
     private val dockState: MutableStateFlow<DockConfig> by lazy {
         MutableStateFlow(readDock())
     }
+    private val wheelState: MutableStateFlow<WheelConfig> by lazy {
+        MutableStateFlow(readWheel())
+    }
     private val colorState: MutableStateFlow<ColorCorrection> by lazy {
         MutableStateFlow(readColor())
     }
     private val scheduleState: MutableStateFlow<AppearanceSchedule> by lazy {
         MutableStateFlow(readAppearanceSchedule())
+    }
+    private val backupScheduleState: MutableStateFlow<BackupSchedule> by lazy {
+        MutableStateFlow(readBackupSchedule())
     }
 
     val settings: StateFlow<AppSettings> get() = settingsState.asStateFlow()
@@ -112,6 +122,13 @@ class SecurePreferenceStore @Inject constructor(
 
     /** The floating dock's config and remembered position (feature 1) — the button's sibling window. */
     val dock: StateFlow<DockConfig> get() = dockState.asStateFlow()
+
+    /**
+     * The High Sensitivity Wheel's durable half: profile library, active profile, per-game bindings and
+     * the floating button. Its *runtime* state deliberately lives in
+     * [com.gamecore.core.wheel.WheelController] and is never written here — see [WheelConfig].
+     */
+    val wheel: StateFlow<WheelConfig> get() = wheelState.asStateFlow()
 
     /**
      * Where the user left the colour sliders, preset or no preset.
@@ -123,6 +140,9 @@ class SecurePreferenceStore @Inject constructor(
      * the panel closes.
      */
     val colorCorrection: StateFlow<ColorCorrection> get() = colorState.asStateFlow()
+
+    /** The scheduled-backup switch, folder, interval and last outcome. */
+    val backupSchedule: StateFlow<BackupSchedule> get() = backupScheduleState.asStateFlow()
 
     /**
      * The theme/dashboard schedule, stored beside the other preferences rather than in [AppSettings].
@@ -148,8 +168,10 @@ class SecurePreferenceStore @Inject constructor(
         overlayState.value
         buttonState.value
         dockState.value
+        wheelState.value
         colorState.value
         scheduleState.value
+        backupScheduleState.value
         Unit
     }
 
@@ -172,6 +194,51 @@ class SecurePreferenceStore @Inject constructor(
 
     private fun readAppearanceSchedule(): AppearanceSchedule =
         AppearanceScheduleCodec.decode(prefs?.getString(KEY_APPEARANCE_SCHEDULE, null))
+
+    /**
+     * Writes the scheduled-backup choice.
+     *
+     * The folder URI is a persistable SAF grant, so it stays on this device and is not
+     * part of the config backup. The last-run fields are written by the worker and by
+     * a manual run, not by the screen.
+     */
+    fun updateBackupSchedule(transform: (BackupSchedule) -> BackupSchedule) {
+        val updated = transform(backupScheduleState.value).normalised()
+        backupScheduleState.value = updated
+        val editor = prefs?.edit() ?: return
+        editor
+            .putBoolean(KEY_BACKUP_ENABLED, updated.enabled)
+            .putInt(KEY_BACKUP_INTERVAL_DAYS, updated.intervalDays)
+        if (updated.folderUri != null) {
+            editor.putString(KEY_BACKUP_FOLDER_URI, updated.folderUri)
+        } else {
+            editor.remove(KEY_BACKUP_FOLDER_URI)
+        }
+        putLongOrRemove(editor, KEY_BACKUP_LAST_ATTEMPT, updated.lastAttemptAtMillis)
+        putLongOrRemove(editor, KEY_BACKUP_LAST_SUCCESS, updated.lastSuccessAtMillis)
+        if (updated.lastFailure != null) {
+            editor.putString(KEY_BACKUP_LAST_FAILURE, updated.lastFailure)
+        } else {
+            editor.remove(KEY_BACKUP_LAST_FAILURE)
+        }
+        editor.apply()
+    }
+
+    private fun readBackupSchedule(): BackupSchedule {
+        val p = prefs ?: return BackupSchedule()
+        return BackupSchedule(
+            enabled = p.getBoolean(KEY_BACKUP_ENABLED, false),
+            folderUri = p.getString(KEY_BACKUP_FOLDER_URI, null),
+            intervalDays = p.getInt(KEY_BACKUP_INTERVAL_DAYS, BackupSchedule.DEFAULT_INTERVAL_DAYS),
+            lastAttemptAtMillis = p.getLongOrNull(KEY_BACKUP_LAST_ATTEMPT),
+            lastSuccessAtMillis = p.getLongOrNull(KEY_BACKUP_LAST_SUCCESS),
+            lastFailure = p.getString(KEY_BACKUP_LAST_FAILURE, null),
+        ).normalised()
+    }
+
+    private fun putLongOrRemove(editor: SharedPreferences.Editor, key: String, value: Long?) {
+        if (value == null) editor.remove(key) else editor.putLong(key, value)
+    }
 
     // --------------------------------------------------------------- setup wizard (§A)
 
@@ -268,10 +335,16 @@ class SecurePreferenceStore @Inject constructor(
                 defaults.showBuiltInHomeStats,
             ),
             show3DHomeStats = p.getBoolean(KEY_SHOW_3D_HOME_STATS, defaults.show3DHomeStats),
+            reducedEffects = p.getBoolean(KEY_REDUCED_EFFECTS, defaults.reducedEffects),
             animations = enumOrDefault(
                 p.getString(KEY_ANIMATIONS, null),
                 AnimationsMode.entries,
                 defaults.animations,
+            ),
+            startupAnimation = enumOrDefault(
+                p.getString(KEY_STARTUP_ANIMATION, null),
+                StartupAnimationStyle.entries,
+                defaults.startupAnimation,
             ),
             hapticsEnabled = p.getBoolean(KEY_HAPTICS, defaults.hapticsEnabled),
             allowElevatedReads = p.getBoolean(KEY_ALLOW_ELEVATED, defaults.allowElevatedReads),
@@ -415,7 +488,9 @@ class SecurePreferenceStore @Inject constructor(
             putBoolean(KEY_COMPACT_DENSITY, value.compactDensity)
             putBoolean(KEY_SHOW_BUILTIN_HOME_STATS, value.showBuiltInHomeStats)
             putBoolean(KEY_SHOW_3D_HOME_STATS, value.show3DHomeStats)
+            putBoolean(KEY_REDUCED_EFFECTS, value.reducedEffects)
             putString(KEY_ANIMATIONS, value.animations.name)
+            putString(KEY_STARTUP_ANIMATION, value.startupAnimation.name)
             putBoolean(KEY_HAPTICS, value.hapticsEnabled)
             putBoolean(KEY_ALLOW_ELEVATED, value.allowElevatedReads)
             putBoolean(KEY_AUTO_APPLY, value.autoApplyProfiles)
@@ -799,6 +874,9 @@ class SecurePreferenceStore @Inject constructor(
     private fun SharedPreferences.getFloatOrNull(key: String): Float? =
         if (contains(key)) getFloat(key, 0f) else null
 
+    private fun SharedPreferences.getLongOrNull(key: String): Long? =
+        if (contains(key)) getLong(key, 0L) else null
+
     /**
      * The quick-launch row's packages, in the order the user arranged them.
      *
@@ -894,6 +972,28 @@ class SecurePreferenceStore @Inject constructor(
             ?.putFloat(keyY, yFraction)
             ?.apply()
     }
+
+    // -------------------------------------------------------------------- wheel
+
+    /**
+     * Whole-config write for the High Sensitivity Wheel.
+     *
+     * One JSON document, normalised on the way in, for the reason the dock's writer uses scalar keys for
+     * its flat fields and this one cannot: the profile library is a list of records with their own
+     * namespaces. The write is synchronous in memory and `apply()` on disk, so a quick-panel change while
+     * a game is running is visible to the next pointer sample without a keystore round trip in that sample.
+     */
+    fun updateWheel(transform: (WheelConfig) -> WheelConfig) {
+        val updated = transform(wheelState.value).normalised()
+        wheelState.value = updated
+        prefs?.edit()
+            ?.putString(KEY_WHEEL_CONFIG, WheelConfigCodec.encode(updated))
+            ?.apply()
+    }
+
+    /** The wheel's whole document, decoded through the same total codec a backup uses. */
+    private fun readWheel(): WheelConfig =
+        WheelConfigCodec.decode(prefs?.getString(KEY_WHEEL_CONFIG, null))
 
     private fun readDock(): DockConfig {
         val p = prefs ?: return DockConfig()
@@ -1205,6 +1305,7 @@ class SecurePreferenceStore @Inject constructor(
         overlayState.value = OverlayConfig()
         buttonState.value = FloatingButtonConfig()
         dockState.value = DockConfig()
+        wheelState.value = WheelConfig()
         colorState.value = ColorCorrection.NEUTRAL
         scheduleState.value = AppearanceSchedule()
     }
@@ -1252,7 +1353,9 @@ class SecurePreferenceStore @Inject constructor(
         const val KEY_COMPACT_DENSITY = "compact_density"
         const val KEY_SHOW_BUILTIN_HOME_STATS = "show_builtin_home_stats"
         const val KEY_SHOW_3D_HOME_STATS = "show_3d_home_stats"
+        const val KEY_REDUCED_EFFECTS = "reduced_effects"
         const val KEY_ANIMATIONS = "animations_mode"
+        const val KEY_STARTUP_ANIMATION = "startup_animation_style"
         const val KEY_HAPTICS = "haptics_enabled"
         const val KEY_ALLOW_ELEVATED = "allow_elevated"
         const val KEY_AUTO_APPLY = "auto_apply"
@@ -1315,6 +1418,12 @@ class SecurePreferenceStore @Inject constructor(
         const val KEY_INTELLIGENCE_NOTIFICATIONS = "intelligence_notifications_enabled"
         const val KEY_LAST_INTELLIGENCE_ANALYSIS = "last_intelligence_analysis_at"
         const val KEY_APPEARANCE_SCHEDULE = "appearance_schedule"
+        const val KEY_BACKUP_ENABLED = "backup_schedule_enabled"
+        const val KEY_BACKUP_FOLDER_URI = "backup_schedule_folder_uri"
+        const val KEY_BACKUP_INTERVAL_DAYS = "backup_schedule_interval_days"
+        const val KEY_BACKUP_LAST_ATTEMPT = "backup_schedule_last_attempt"
+        const val KEY_BACKUP_LAST_SUCCESS = "backup_schedule_last_success"
+        const val KEY_BACKUP_LAST_FAILURE = "backup_schedule_last_failure"
 
         const val KEY_SHOW_PILL = "pill_show"
         const val KEY_PILL_X = "pill_x"
@@ -1368,6 +1477,9 @@ class SecurePreferenceStore @Inject constructor(
         const val KEY_DOCK_PORTRAIT_Y = "dock_portrait_y_fraction"
         const val KEY_DOCK_LANDSCAPE_X = "dock_landscape_x_fraction"
         const val KEY_DOCK_LANDSCAPE_Y = "dock_landscape_y_fraction"
+
+        /** The High Sensitivity Wheel's profile library and floating-button config, as one JSON document. */
+        const val KEY_WHEEL_CONFIG = "wheel_config_json"
 
         const val KEY_ACTIVE_CROSSHAIR = "active_crosshair"
         const val KEY_ACTIVE_HUD = "active_hud"

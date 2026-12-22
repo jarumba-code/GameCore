@@ -100,6 +100,16 @@ sealed interface Destination {
     }
 
     /**
+     * The full-screen 3D Stats layout: CPU, RAM, battery, thermal and refresh rate drawn as hardware
+     * whose shape carries the reading. Home embeds the same module grid directly and reaches this
+     * layout through the expand control in its Live performance header, so the route stays out of the
+     * bottom bar while remaining a real, searchable destination.
+     */
+    data object ThreeDStats : Destination {
+        override val route = "three_d_stats"
+    }
+
+    /**
      * Offline device analysis, evidence-backed recommendations, real capture benchmarks and the
      * local outcome history. It is deliberately internal: a benchmark needs an explicit target and
      * informed start action, so an outside intent cannot silently begin one.
@@ -134,12 +144,15 @@ sealed interface Destination {
     }
 
     /**
-     * High-sensitivity Wheels: the feel-only guide-ring overlay and the sensitivity value the Aim Lab
-     * training surface remaps against. Reached from the Overlays card. It cannot touch another game's
-     * input — the remap lives only inside GameCore's own Aim Lab; see the screen's own copy.
+     * High-sensitivity Wheels: the real injected joystick, its profiles and diagnostics, beside the older
+     * feel-only guide-ring overlay and the sensitivity value the Aim Lab training surface remaps against.
+     * Reached from the Overlays card, and from outside the app by the wheel's own quick panel — the
+     * emergency handle is over a running game and its "full settings" action has nowhere else to go.
      */
     data object Wheels : Destination {
         override val route = "wheels"
+
+        const val EXTERNAL = "wheels"
     }
 
     /**
@@ -382,6 +395,20 @@ sealed interface Destination {
     }
 
     /**
+     * The durable crash and session history: GameCore's own crashes, the games it watched, and the
+     * boundaries between their sessions.
+     *
+     * A leaf reached from Settings. It is not in [external] — a crash log can name installed packages
+     * and window titles, and an intent from another app has no reason to open a screen that lists
+     * them. The record switch lives on the screen itself rather than in Settings because the history
+     * is what gives the switch its meaning; a toggle on a settings list would be a promise with no
+     * visible consequence.
+     */
+    data object Logs : Destination {
+        override val route = "logs"
+    }
+
+    /**
      * The plugin manager: installed plugins, enable/disable, the always-reachable "Reset to
      * default", and the way in to the in-app marketplace. Reached from Settings. Not in
      * [external] — a plugin is installed and managed deliberately from inside the app, and the
@@ -403,6 +430,19 @@ sealed interface Destination {
      */
     data object ThemeLibrary : Destination {
         override val route = "theme-library"
+    }
+
+    /**
+     * Discover: the curated plugin index, with update detection against what is installed.
+     *
+     * Reached from Settings and from the manager's Get plugins card. The screen never installs from
+     * the index directly — a tap downloads, the hash is checked, and the same package loader and
+     * consent screen a sideloaded file uses remain in the path. Not in [external]: discovery is a
+     * deliberate action inside the app, and an untrusted intent should not be able to open a screen
+     * whose buttons fetch and install software.
+     */
+    data object Market : Destination {
+        override val route = "discover"
     }
 
     /**
@@ -690,6 +730,53 @@ sealed interface Destination {
         fun routeFor(sessionId: Long): String = "${AimLabRoutes.RESULTS}/$sessionId"
     }
 
+    /**
+     * Actions: the touch recorder and playback library.
+     *
+     * Reached from the floating panel's Session tab and from outside the app by the panel's own
+     * control, which is why it has an [EXTERNAL] token. The editor, monitor, trigger editor and
+     * diagnostics are pushed from here and are deliberately not externally reachable: each needs a
+     * sequence or a profile chosen in the app, and an outside caller has no business choosing one.
+     */
+    data object Actions : Destination {
+        override val route = "actions"
+
+        const val EXTERNAL = "actions"
+    }
+
+    /**
+     * One sequence's timeline editor.
+     *
+     * `actions/editor/0` is the unsaved draft the recorder hands over before the user has named it; a
+     * saved sequence uses its Room id. The ViewModel reads the argument as either a Long or a String,
+     * like [HudEditor], so a route change cannot silently edit the wrong row.
+     */
+    data object ActionsEditor : Destination {
+        override val route = "actions/editor/{$ARG_ID}"
+        fun routeFor(sequenceId: Long): String = "actions/editor/$sequenceId"
+    }
+
+    /** The live playback monitor: progress, backend, pause/resume and the emergency stop. */
+    data object ActionsMonitor : Destination {
+        override val route = "actions/monitor"
+    }
+
+    /**
+     * The ten floating triggers of one game profile.
+     *
+     * The profile is an argument rather than read from the foreground-game state because the user is
+     * looking at GameCore itself while editing, which is exactly when no game is tracked.
+     */
+    data object ActionsTriggers : Destination {
+        override val route = "actions/triggers/{$ARG_ID}"
+        fun routeFor(profileId: Long): String = "actions/triggers/$profileId"
+    }
+
+    /** Capability report, touchscreen discovery and the coordinate calibration test. */
+    data object ActionsDiagnostics : Destination {
+        override val route = "actions/diagnostics"
+    }
+
     companion object {
         const val ARG_ID = "id"
         const val ARG_PACKAGE = "package"
@@ -773,6 +860,12 @@ sealed interface Destination {
             // The dead-man's switch's notices. The user who taps one is looking at a display they may
             // not be able to read GameCore through, so the tap has to land on the screen that fixes it.
             Recovery.EXTERNAL to Recovery,
+            // The wheel's quick panel over a game. It has room for a few chips, not for profile editing
+            // or injector diagnostics, so its full-settings action names this screen.
+            Wheels.EXTERNAL to Wheels,
+            // The floating panel's Actions row. The panel is over a game and cannot host a library,
+            // a timeline or a ten-slot trigger editor; it opens the screen that can.
+            Actions.EXTERNAL to Actions,
         )
 
         /** The destination an intent asked for, or null for anything unrecognised. */

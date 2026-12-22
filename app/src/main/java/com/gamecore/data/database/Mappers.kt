@@ -25,10 +25,13 @@ import com.gamecore.core.model.ScreenOrientationLock
 import com.gamecore.core.model.SessionEvent
 import com.gamecore.core.model.SessionEventKind
 import com.gamecore.core.model.SessionSample
+import com.gamecore.core.model.SessionTrendAggregate
+import com.gamecore.core.model.SessionTrendSession
 import com.gamecore.core.model.StopReason
 import com.gamecore.core.model.VolumeTriggerBinding
 import com.gamecore.core.model.VolumeTriggerConfig
 import com.gamecore.core.model.VolumeTriggerPressMode
+import java.time.LocalDate
 
 /**
  * Entity ↔ model conversion, and the one place enum names and user text cross the boundary.
@@ -398,6 +401,8 @@ internal object Mappers {
         averageRefreshRate = session.averageRefreshRate,
         averageFrameRate = session.averageFrameRate,
         averageLatencyMillis = session.averageLatencyMillis,
+        averageScreenReadFps = session.averageScreenReadFps,
+        averageScreenReadPing = session.averageScreenReadPing,
         profileApplied = session.profileApplied,
         sampleCount = session.sampleCount,
         stopReason = session.stopReason?.name,
@@ -455,6 +460,10 @@ internal object Mappers {
         averageRefreshRate = entity.averageRefreshRate,
         averageFrameRate = entity.averageFrameRate,
         averageLatencyMillis = entity.averageLatencyMillis,
+        // Clamped only where a negative would be a nonsense claim; NULL stays NULL, so a session with
+        // no screen-read calibration never reads as a measured zero.
+        averageScreenReadFps = entity.averageScreenReadFps?.takeIf { it > 0f },
+        averageScreenReadPing = entity.averageScreenReadPing?.takeIf { it >= 0 },
         profileApplied = entity.profileApplied,
         sampleCount = entity.sampleCount,
         stopReason = StopReason.entries.firstOrNull { it.name == entity.stopReason },
@@ -504,16 +513,55 @@ internal object Mappers {
         refreshCapped = entity.refreshCapped,
     )
 
+    /**
+     * One package-day aggregate, or null when SQLite's day string is not an ISO date.
+     *
+     * The query builds the string itself, so this should always parse. Returning null rather than
+     * throwing is the same choice the rest of this file makes for a row from another build: a malformed
+     * day costs that day's point, not the whole Trends screen.
+     */
+    fun toTrendAggregate(row: SessionDayAggregate): SessionTrendAggregate? {
+        val day = runCatching { LocalDate.parse(row.day) }.getOrNull() ?: return null
+        return SessionTrendAggregate(
+            day = day,
+            packageName = row.packageName,
+            sessionCount = row.sessionCount,
+            playTimeMillis = row.playTimeMillis,
+            frameRateWeightedSum = row.frameRateWeightedSum,
+            frameRateWeightMillis = row.frameRateWeightMillis,
+            frameRateSessionCount = row.frameRateSessionCount,
+            temperatureWeightedSum = row.temperatureWeightedSum,
+            temperatureWeightMillis = row.temperatureWeightMillis,
+            temperatureSessionCount = row.temperatureSessionCount,
+            drainRateSum = row.drainRateSum,
+            drainSessionCount = row.drainSessionCount,
+            chargingSessionCount = row.chargingSessionCount,
+        )
+    }
+
+    fun toTrendSession(row: TrendSessionProjection): SessionTrendSession = SessionTrendSession(
+        id = row.id,
+        packageName = row.packageName,
+        gameLabel = row.gameLabel,
+        startedAtMillis = row.startedAtMillis,
+        durationMillis = row.durationMillis,
+        averageFrameRate = row.averageFrameRate,
+    )
+
     fun toEntity(sample: SessionSample): SessionSampleEntity = SessionSampleEntity(
         sessionId = sample.sessionId,
         elapsedMillis = sample.elapsedMillis,
         cpuPercent = sample.cpuPercent,
         memoryPercent = sample.memoryPercent,
         batteryPercent = sample.batteryPercent,
+        currentMicroAmps = sample.currentMicroAmps,
+        voltageMilliVolts = sample.voltageMilliVolts,
         temperatureDeciCelsius = sample.temperatureDeciCelsius,
         refreshRate = sample.refreshRate,
         frameRate = sample.frameRate,
         latencyMillis = sample.latencyMillis,
+        screenReadFps = sample.screenReadFps,
+        screenReadPing = sample.screenReadPing,
     )
 
     fun toModel(entity: SessionSampleEntity): SessionSample = SessionSample(
@@ -522,10 +570,14 @@ internal object Mappers {
         cpuPercent = entity.cpuPercent,
         memoryPercent = entity.memoryPercent,
         batteryPercent = entity.batteryPercent,
+        currentMicroAmps = entity.currentMicroAmps,
+        voltageMilliVolts = entity.voltageMilliVolts,
         temperatureDeciCelsius = entity.temperatureDeciCelsius,
         refreshRate = entity.refreshRate,
         frameRate = entity.frameRate,
         latencyMillis = entity.latencyMillis,
+        screenReadFps = entity.screenReadFps?.takeIf { it > 0f },
+        screenReadPing = entity.screenReadPing?.takeIf { it >= 0 },
     )
 
     fun toEntity(event: SessionEvent): SessionEventEntity = SessionEventEntity(

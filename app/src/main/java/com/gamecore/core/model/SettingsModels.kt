@@ -146,14 +146,25 @@ data class AppSettings(
     val showBuiltInHomeStats: Boolean = true,
 
     /**
-     * Replace the live metric cards on Home with unique, readable 3D instruments.
+     * Replace Home's live metric cards with the 3D instrument panel.
      *
-     * When on, each tile shows a distinctive 3D shape: a battery for battery level, a processor
-     * die for CPU, a thermostat bulb for temperature, memory modules for RAM and a display panel
-     * for refresh rate. The entire tile becomes that object; it is not an icon inside the old card.
-     * On by default; switching it off restores the original rectangular cards and Material icons.
+     * When on, the Live performance section draws the CPU's cores, the memory banks, the battery, a
+     * thermometer and the refresh panel as hardware whose shape carries the reading — the same modules
+     * and mapping as the full 3D Stats layout. On by default; switching it off restores the original
+     * rectangular cards and Material icons.
      */
     val show3DHomeStats: Boolean = true,
+
+    /**
+     * Forces the 3D instruments' static rendering on Home and the 3D Stats layout: no pulse, no
+     * scrolling wave, no wide glow passes.
+     *
+     * Low-RAM devices turn this on automatically, so the screen degrades before it drops frames. The
+     * switch exists for a user whose device the platform does not flag but who would still rather have
+     * the shapes than the motion. It is scoped to that one screen; the rest of the app follows
+     * [animations].
+     */
+    val reducedEffects: Boolean = false,
 
     /**
      * Whether the app animates, and whether it defers to the system's animator scale (§2 motion).
@@ -164,6 +175,22 @@ data class AppSettings(
      * 1× scale even if the system is at 0, for a user who wants GameCore's motion without changing a global.
      */
     val animations: AnimationsMode = AnimationsMode.SYSTEM,
+
+    /**
+     * What the full-screen startup mask draws while plugins and the saved theme load.
+     *
+     * The mask is not decoration: the first frames of a launch can show [show3DHomeStats] before the
+     * stored preference arrives, and a plugin theme arrives only after every installed package has been
+     * read. Covering that settle is the point; the style only chooses which of the three compositions
+     * does it. [StartupAnimationStyle.OFF] removes the mask entirely, for a user who would rather see
+     * the app assemble itself than wait behind a cover.
+     *
+     * The global [animations] switch and the platform animator scale still win: with motion off the
+     * chosen composition is drawn static rather than skipped, so the loading cover still does its job.
+     * Stored by enum name, like every other choice here, so a value from a newer build reads as the
+     * default rather than as corruption.
+     */
+    val startupAnimation: StartupAnimationStyle = StartupAnimationStyle.ORBIT,
 
     /**
      * Global haptics switch (§3). Off means no view performs a haptic, whatever it would otherwise do.
@@ -382,7 +409,7 @@ data class AppSettings(
     val wheelGuideRadiusPercent: Int = WHEEL_RADIUS_DEFAULT,
 
     /**
-     * The gain the wheels remap applies inside GameCore's own Aim Lab surface (§Wheels), as a percentage
+     * The legacy gain the Aim Lab wheel exercise applies inside GameCore's own surface (§Wheels), as a percentage
      * where 100 is neutral: a value above 100 makes a given stick displacement turn faster. It never
      * touches another app — the guide overlay is feel-only and the remap is confined to GameCore's training
      * surface. Clamped to [WHEEL_SENSITIVITY_MIN]..[WHEEL_SENSITIVITY_MAX] in [normalised].
@@ -748,6 +775,35 @@ enum class AnimationsMode(val label: String) {
 
     companion object {
         fun fromName(name: String?): AnimationsMode = entries.firstOrNull { it.name == name } ?: SYSTEM
+    }
+}
+
+/**
+ * The composition the full-screen startup mask uses while the app settles.
+ *
+ * All three animated choices share the same brand mark and progress line; they differ only in what
+ * moves around the mark, so switching between them is a change of mood rather than of layout. The
+ * global [AnimationsMode] and the platform animator scale turn the motion off without removing the
+ * mask, because the mask's job — keeping the first Home frame from being a partially-configured one —
+ * is not a motion feature.
+ */
+enum class StartupAnimationStyle(val label: String) {
+    /** Two counter-rotating arcs with a travelling highlight: the default house mark. */
+    ORBIT("Orbit"),
+
+    /** Concentric ripples expanding from the mark, for a calmer, more centred startup. */
+    PULSE("Pulse"),
+
+    /** A still mark and a single sweeping progress line. The quietest animated choice. */
+    MINIMAL("Minimal"),
+
+    /** No mask at all. The app is visible from its first frame, including whatever is still loading. */
+    OFF("Off"),
+    ;
+
+    companion object {
+        fun fromName(name: String?): StartupAnimationStyle =
+            entries.firstOrNull { it.name == name } ?: ORBIT
     }
 }
 

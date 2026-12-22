@@ -184,6 +184,13 @@ object SearchIndex {
             category = SearchCategory.PERFORMANCE,
         ))
         add(SearchEntry(
+            title = "3D Stats",
+            description = "The full-screen instrument panel: CPU cores, memory, battery, temperature and refresh rate drawn as hardware whose shape carries the reading.",
+            keywords = listOf("3d", "stats", "instrument", "panel", "cpu", "gpu", "ram", "memory", "battery", "temperature", "refresh rate", "cores", "sensors"),
+            route = Destination.ThreeDStats.route,
+            category = SearchCategory.PERFORMANCE,
+        ))
+        add(SearchEntry(
             title = "Performance Intelligence",
             description = "Offline device analysis, evidence-backed recommendations, real benchmark captures and local learning.",
             keywords = listOf("intelligence", "recommendation", "benchmark", "goal", "learning", "comparison", "device report", "optimization"),
@@ -263,9 +270,11 @@ object SearchIndex {
             category = SearchCategory.DISPLAY,
         ))
         add(SearchEntry(
-            title = "Wheels (Sensitivity Rings)",
-            description = "Feel-only guide-ring overlay and the sensitivity value the Aim Lab surface remaps against.",
-            keywords = listOf("wheels", "rings", "guide", "sensitivity", "remap", "feel"),
+            title = "High Sensitivity Wheel",
+            description = "Shizuku-injected virtual joystick, profiles, game bindings, quick button and diagnostics.",
+            keywords = listOf(
+                "wheel", "joystick", "shizuku", "injection", "sensitivity", "profiles", "bindings", "guide",
+            ),
             route = Destination.Wheels.route,
             category = SearchCategory.DISPLAY,
         ))

@@ -75,6 +75,20 @@ data class SessionEntity(
     @ColumnInfo(name = "avg_latency")
     val averageLatencyMillis: Int?,
 
+    /**
+     * The screen-read FPS and ping averages, or NULL when no calibration was active this session.
+     *
+     * Deliberately separate from [averageFrameRate] and [averageLatencyMillis]. Those describe the
+     * platform's frame-timing report and GameCore's own network probe; these describe the numbers the
+     * game itself drew. Averaging the two pairs together would produce a figure that is neither.
+     * Added in schema version 27, so a session recorded earlier reads NULL.
+     */
+    @ColumnInfo(name = "avg_screen_read_fps")
+    val averageScreenReadFps: Float? = null,
+
+    @ColumnInfo(name = "avg_screen_read_ping")
+    val averageScreenReadPing: Int? = null,
+
     @ColumnInfo(name = "profile_applied")
     val profileApplied: Boolean,
 
@@ -260,6 +274,20 @@ data class SessionSampleEntity(
     @ColumnInfo(name = "battery_percent")
     val batteryPercent: Int?,
 
+    /**
+     * Battery current magnitude in microamps, and voltage in millivolts.
+     *
+     * Nullable with no default, and that is the only honest shape: every sample recorded before
+     * version 25 was taken without them, and a default of zero would turn "not measured" into a
+     * measured no-draw. The two together are what make a watt, which is what the FPS-per-watt
+     * readout is built from; neither alone is power.
+     */
+    @ColumnInfo(name = "current_microamps")
+    val currentMicroAmps: Int?,
+
+    @ColumnInfo(name = "voltage_millivolts")
+    val voltageMilliVolts: Int?,
+
     @ColumnInfo(name = "temperature")
     val temperatureDeciCelsius: Int?,
 
@@ -271,6 +299,20 @@ data class SessionSampleEntity(
 
     @ColumnInfo(name = "latency_millis")
     val latencyMillis: Int?,
+
+    /**
+     * The FPS and ping the game drew on screen at this sample, or NULL when screen reading was not
+     * calibrated or not running.
+     *
+     * A separate pair of columns from [frameRate] and [latencyMillis] on purpose: those are the
+     * platform's frame timing and GameCore's own network probe, and folding a game's own HUD number
+     * into either would make one average describe two measurements. Added in schema version 27.
+     */
+    @ColumnInfo(name = "screen_read_fps")
+    val screenReadFps: Float? = null,
+
+    @ColumnInfo(name = "screen_read_ping")
+    val screenReadPing: Int? = null,
 )
 
 /**
