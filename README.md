@@ -32,6 +32,10 @@
 > [!IMPORTANT]
 > **The rule:** if GameCore cannot measure it, it says so. A missing reading is shown as *unavailable*, with the reason — never as a zero, an estimate, or a green checkmark.
 
+## Upstream and contribution attribution
+
+This repository is a fork of [Dreamucxe/GameCore](https://github.com/Dreamucxe/GameCore). The upstream project is the source of the broader GameCore application, architecture and documentation. This fork contains a small set of downstream commits; review the commit history to distinguish those changes from upstream work. Do not treat the entire codebase, release history or upstream APK as an original project authored solely in this repository.
+
 ## At a glance
 
 | | |
